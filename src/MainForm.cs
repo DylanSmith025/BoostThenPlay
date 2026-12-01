@@ -1,0 +1,575 @@
+﻿using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Diagnostics;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace GameBoost {
+    public static class Theme {
+        public static readonly Color Rail=Color.FromArgb(17,25,38), RailText=Color.FromArgb(235,243,252), RailMuted=Color.FromArgb(166,185,207);
+        public static readonly Color Canvas=Color.FromArgb(12,18,28), Surface=Color.FromArgb(22,33,50), Ink=Color.FromArgb(235,243,252), Muted=Color.FromArgb(171,190,212);
+        public static readonly Color Accent=Color.FromArgb(117,223,247), Hover=Color.FromArgb(165,236,251), Pressed=Color.FromArgb(78,197,227);
+        public static readonly Color Line=Color.FromArgb(103,126,153), Divider=Color.FromArgb(52,72,97), Soft=Color.FromArgb(34,51,74), Disabled=Color.FromArgb(27,39,57);
+        public static readonly Color AccentInk=Color.FromArgb(9,29,42), Success=Color.FromArgb(136,228,182), ErrorText=Color.FromArgb(255,168,164);
+        public static void StyleResults(ListView list) {
+            list.BackColor=Surface;
+            list.ForeColor=Ink;
+            list.OwnerDraw=true;
+            list.DrawColumnHeader+=(s,e)=>{
+                using(var fill=new SolidBrush(Soft)) e.Graphics.FillRectangle(fill,e.Bounds);
+                var text=Rectangle.Inflate(e.Bounds,-6,0);
+                TextRenderer.DrawText(e.Graphics,e.Header.Text,list.Font,text,Ink,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+            };
+            list.DrawItem+=(s,e)=>e.DrawDefault=true;
+            list.DrawSubItem+=(s,e)=>e.DrawDefault=true;
+        }
+        public static Panel Footer() {
+            return new Panel { Dock=DockStyle.Bottom,Height=76,Padding=new Padding(24,16,24,16),BackColor=Surface };
+        }
+        public static FlowLayoutPanel ButtonGroup(DockStyle side,params Button[] buttons) {
+            var group=new FlowLayoutPanel { Dock=side,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,WrapContents=false,Margin=Padding.Empty };
+            for(int i=0;i<buttons.Length;i++) {
+                var button=buttons[i];button.Dock=DockStyle.None;button.Height=44;
+                button.Margin=new Padding(i==0?0:8,0,0,0);group.Controls.Add(button);
+            }
+            return group;
+        }
+        public static Font Font(float size) { return Font(size,false); }
+        public static Font Font(float size,bool bold) { return new Font("Microsoft YaHei UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Point); }
+        public static Label Label(string text,float size,bool bold) { return new Label { Text=text,Font=Font(size,bold),ForeColor=bold?Ink:Muted,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft,BackColor=Color.Transparent }; }
+        public static Button Button(string text,bool primary) {
+            var b=new SoftButton(primary) { Text=text,Font=Font(10),BackColor=primary?Accent:Surface,ForeColor=primary?AccentInk:Ink,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand,Size=new Size(120,44),Margin=new Padding(0,0,8,0),UseVisualStyleBackColor=false };
+            b.FlatAppearance.BorderSize=primary?0:1; b.FlatAppearance.BorderColor=Line; b.FlatAppearance.MouseOverBackColor=primary?Hover:Soft; return b;
+        }
+        public static Icon CreateIcon() {
+            using(var resource=typeof(Theme).Assembly.GetManifestResourceStream("launcher.ico"))
+            using(var icon=new Icon(resource)) return (Icon)icon.Clone();
+        }
+        public static void Notice(IWin32Window owner,string title,string message) {
+            using(var dialog=new LauncherAlert(title,message))dialog.ShowDialog(owner);
+        }
+        public static bool Confirm(IWin32Window owner,string title,string message,string action) {
+            using(var dialog=new LauncherAlert(title,message,action))return dialog.ShowDialog(owner)==DialogResult.OK;
+        }
+        public static void Error(IWin32Window owner,Exception error) { RunLog.Write("错误："+error.Message); Notice(owner,"操作未完成",error.Message); }
+    }
+    public sealed class SoftButton : Button {
+        readonly bool primary; bool hover,pressed;
+        public SoftButton(bool primary) { this.primary=primary; SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true); }
+        public static GraphicsPath Shape(RectangleF r,float radius) {
+            float d=radius*2; var p=new GraphicsPath();
+            p.AddArc(r.X,r.Y,d,d,180,90); p.AddArc(r.Right-d,r.Y,d,d,270,90); p.AddArc(r.Right-d,r.Bottom-d,d,d,0,90); p.AddArc(r.X,r.Bottom-d,d,d,90,90); p.CloseFigure(); return p;
+        }
+        protected override void OnMouseEnter(EventArgs e) { hover=true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover=pressed=false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { pressed=true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { pressed=false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnPaint(PaintEventArgs e) {
+            e.Graphics.Clear(Parent==null?Theme.Canvas:Parent.BackColor); e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            Color fill=!Enabled?Theme.Disabled:primary?(pressed?Theme.Pressed:hover?Theme.Hover:Theme.Accent):(pressed?Theme.Disabled:hover?Theme.Soft:BackColor);
+            using(var shape=Shape(new RectangleF(.5f,.5f,Width-1,Height-1),8)) {
+                using(var b=new SolidBrush(fill)) e.Graphics.FillPath(b,shape);
+                if(!primary) using(var p=new Pen(Theme.Line)) e.Graphics.DrawPath(p,shape);
+            }
+            TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,!Enabled?Theme.Muted:ForeColor,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
+            if(Focused && ShowFocusCues) using(var shape=Shape(new RectangleF(3,3,Width-7,Height-7),4)) using(var p=new Pen(primary?Theme.AccentInk:Theme.Accent,2)) e.Graphics.DrawPath(p,shape);
+        }
+    }
+    public sealed class Card : Panel {
+        public bool Bordered;
+        public Card() {
+            DoubleBuffered=true;
+            SetStyle(ControlStyles.ResizeRedraw,true);
+            BackColor=Theme.Surface;
+            Padding=new Padding(20);
+            Margin=new Padding(0,0,0,16);
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            base.OnPaint(e); e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            if(Bordered) { e.Graphics.Clear(Theme.Canvas); using(var shape=SoftButton.Shape(new RectangleF(.5f,.5f,Width-1,Height-1),10)) { using(var b=new SolidBrush(BackColor)) e.Graphics.FillPath(b,shape); using(var p=new Pen(Theme.Divider)) e.Graphics.DrawPath(p,shape); } }
+            else using(var p=new Pen(Theme.Divider)) e.Graphics.DrawLine(p,0,0,Width,0);
+        }
+    }
+    public sealed class GameListBox : ListBox {
+        public bool Dark;
+        int rowPadding=8,rowGap=2,horizontalPadding=15,accentWidth=3;
+        public GameListBox(bool dark) { Dark=dark; DrawMode=DrawMode.OwnerDrawFixed; ItemHeight=58; BorderStyle=BorderStyle.None; IntegralHeight=false; BackColor=dark?Theme.Rail:Theme.Surface; ForeColor=dark?Color.White:Theme.Ink; }
+        static int LineHeight(Graphics graphics,Font font) {
+            return TextRenderer.MeasureText(graphics,"国Ag",font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix).Height+(int)Math.Ceiling(2*graphics.DpiY/96f);
+        }
+        void UpdateItemHeight() {
+            using(var graphics=CreateGraphics())
+            using(var titleFont=Theme.Font(9.5f,true))
+            using(var subtitleFont=Theme.Font(9.5f)) {
+                float scale=graphics.DpiY/96f;
+                rowPadding=(int)Math.Ceiling(8*scale);rowGap=(int)Math.Ceiling(2*scale);
+                horizontalPadding=(int)Math.Ceiling(15*scale);accentWidth=(int)Math.Ceiling(3*scale);
+                ItemHeight=Math.Max((int)Math.Ceiling(58*scale),rowPadding*2+LineHeight(graphics,titleFont)+rowGap+LineHeight(graphics,subtitleFont));
+            }
+            Invalidate();
+        }
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e);UpdateItemHeight(); }
+        protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e);if(IsHandleCreated)UpdateItemHeight(); }
+        protected override void OnDrawItem(DrawItemEventArgs e) {
+            if(e.Index<0 || e.Index>=Items.Count) return;
+            bool selected=(e.State&DrawItemState.Selected)!=0;
+            var profile=Items[e.Index] as LaunchProfile; var game=Items[e.Index] as GameRecord;
+            string title=profile!=null?profile.Name:game!=null?game.Title:Convert.ToString(Items[e.Index]);
+            string subtitle=profile!=null?(profile.TargetType=="Steam"?"Steam 游戏":profile.TargetType=="Exe"?"本地程序":"只加速"):game!=null?game.Subtitle():"";
+            Color background=selected?Theme.Soft:BackColor;
+            using(var b=new SolidBrush(background)) e.Graphics.FillRectangle(b,e.Bounds);
+            if(selected) using(var b=new SolidBrush(Theme.Accent)) e.Graphics.FillRectangle(b,e.Bounds.X,e.Bounds.Y+rowPadding,accentWidth,e.Bounds.Height-rowPadding*2);
+            using(var titleFont=Theme.Font(9.5f,true))
+            using(var subtitleFont=Theme.Font(9.5f)) {
+                int titleHeight=LineHeight(e.Graphics,titleFont),subtitleHeight=LineHeight(e.Graphics,subtitleFont);
+                int top=e.Bounds.Y+Math.Max(0,(e.Bounds.Height-titleHeight-rowGap-subtitleHeight)/2);
+                var titleBounds=new Rectangle(e.Bounds.X+horizontalPadding,top,Math.Max(1,e.Bounds.Width-horizontalPadding*2),titleHeight);
+                var subtitleBounds=new Rectangle(titleBounds.X,titleBounds.Bottom+rowGap,titleBounds.Width,subtitleHeight);
+                var flags=TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.PreserveGraphicsClipping;
+                TextRenderer.DrawText(e.Graphics,title,titleFont,titleBounds,Dark&&!selected?Theme.RailText:Theme.Ink,flags);
+                TextRenderer.DrawText(e.Graphics,subtitle,subtitleFont,subtitleBounds,Dark&&!selected?Theme.RailMuted:Theme.Muted,flags);
+            }
+        }
+    }
+    public sealed class MainForm : Form {
+        const int CardInset=20, SectionGap=12, ActionInset=14, ManagementButtonWidth=104;
+        const float BodySize=10, SectionSize=12;
+        readonly SettingsStore store; readonly LauncherSettings settings;
+        bool openingEditor; readonly GameListBox profiles=new GameListBox(true);
+        readonly Label clientState,statusTitle; readonly RichTextBox log;
+        readonly TableLayoutPanel stack;
+        readonly Button add,start,only,stop,edit,remove,steam,sunshine,shortcut,settingsButton;
+        readonly CheckBox closeLeiGodAds;
+        CancellationTokenSource running; bool busy,installingUpdate,settingsOpen;
+        Task<StartupUpdate.Release> pendingUpdateCheck;
+        readonly System.Windows.Forms.Timer noticesTimer=new System.Windows.Forms.Timer { Interval=1500 };
+        public MainForm(SettingsStore store,LauncherSettings settings,bool checkOnOpen=false) {
+            SuspendLayout();
+            this.store=store; this.settings=settings;
+            Text=Program.DisplayName; ClientSize=new Size(1080,740); MinimumSize=new Size(980,700); StartPosition=FormStartPosition.CenterScreen; BackColor=Theme.Canvas; Font=Theme.Font(10); Icon=Theme.CreateIcon();
+            var sidebar=new Panel { Dock=DockStyle.Left,Width=224,BackColor=Theme.Rail,Padding=new Padding(16,24,16,20) };
+            var brand=Theme.Label(Program.DisplayName,14,true); brand.Dock=DockStyle.Top; brand.Height=52;brand.ForeColor=Theme.RailText;brand.Padding=new Padding(8,0,0,0);
+            var section=Theme.Label("游戏库",BodySize,false); section.Dock=DockStyle.Top; section.Height=36;section.ForeColor=Theme.RailMuted;section.Padding=new Padding(8,0,0,0);
+            var versionLabel=Theme.Label(StartupUpdate.VersionLabel,BodySize,false);
+            versionLabel.Dock=DockStyle.Bottom;
+            versionLabel.Height=28;
+            versionLabel.Padding=new Padding(8,0,0,0);
+            versionLabel.ForeColor=Theme.RailMuted;
+            var libraryActions=new Panel { Dock=DockStyle.Top,Height=52,Padding=new Padding(0,0,0,8) };
+            add=Theme.Button("＋ 添加游戏",false);
+            add.Dock=DockStyle.Fill;
+            add.Click+=async(s,e)=>await OpenEditor(null);
+            libraryActions.Controls.Add(add);
+            profiles.Dock=DockStyle.Fill; profiles.SelectedIndexChanged+=(s,e)=>RefreshSelection();
+            sidebar.Controls.Add(profiles); sidebar.Controls.Add(versionLabel); sidebar.Controls.Add(libraryActions); sidebar.Controls.Add(section); sidebar.Controls.Add(brand);
+            var content=new Panel { Dock=DockStyle.Fill,Padding=new Padding(24,24,24,16) };
+            var header=new Panel { Dock=DockStyle.Top,Height=72 };
+            var pageTitle=Theme.Label("我的游戏",22,true); pageTitle.SetBounds(CardInset,0,230,40); header.Controls.Add(pageTitle);
+            clientState=Theme.Label("正在检测雷神…",BodySize,false);clientState.SetBounds(CardInset,44,380,24);header.Controls.Add(clientState);
+            settingsButton=Theme.Button("设置",false); settingsButton.Width=ManagementButtonWidth; settingsButton.Click+=(s,e)=>OpenSettings();
+            var headerActions=Theme.ButtonGroup(DockStyle.Right,settingsButton);
+            headerActions.Padding=new Padding(0,8,CardInset,0);
+            header.Controls.Add(headerActions);
+
+            stack=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Margin=Padding.Empty,Padding=Padding.Empty };
+            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); stack.RowStyles.Add(new RowStyle(SizeType.Absolute,0)); stack.RowStyles.Add(new RowStyle(SizeType.Absolute,0)); stack.RowStyles.Add(new RowStyle(SizeType.Absolute,68)); stack.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            var summary=new Card { Dock=DockStyle.Fill,Bordered=true,Padding=new Padding(ActionInset,ActionInset,CardInset,ActionInset),Margin=new Padding(0,0,0,SectionGap) };
+            var actions=new Panel { Dock=DockStyle.Top,Height=44 };
+            start=Theme.Button("加速并启动",true); start.Width=168;start.Font=Theme.Font(11,true);
+            start.Click+=async(s,e)=>{if(Selected==null) await OpenEditor(null); else await RunSelected(true);};
+            only=Theme.Button("仅加速",false); only.Width=112;only.Click+=async(s,e)=>await RunSelected(false);
+            stop=Theme.Button("停止加速",false); stop.Width=112;stop.Click+=async(s,e)=>await StopAcceleration();
+            edit=Theme.Button("编辑游戏配置",false); edit.Width=ManagementButtonWidth; edit.Click+=async(s,e)=>await OpenEditor(Selected);
+            remove=Theme.Button("移除游戏",false); remove.Width=ManagementButtonWidth; remove.Click+=(s,e)=>RemoveSelected();
+            actions.Controls.Add(Theme.ButtonGroup(DockStyle.Left,start,only,stop));
+            actions.Controls.Add(Theme.ButtonGroup(DockStyle.Right,edit,remove));
+            summary.Controls.Add(actions);
+            stack.RowStyles[0].Height=actions.Height+summary.Padding.Vertical+summary.Margin.Vertical;
+            var integration=new Card { Dock=DockStyle.Fill,Bordered=true,Padding=new Padding(CardInset,12,CardInset,12),Margin=new Padding(0,0,0,SectionGap) };
+            var integrationTitle=Theme.Label("启动入口",SectionSize,true); integrationTitle.Dock=DockStyle.Fill;integrationTitle.Margin=Padding.Empty;
+            var exports=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=2,RowCount=5,Margin=Padding.Empty,Padding=Padding.Empty };
+            exports.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,192));
+            exports.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            steam=Theme.Button("复制 Steam 启动项",false); steam.Click+=(s,e)=>CopySteam();
+            sunshine=Theme.Button("复制 Sunshine 命令",false); sunshine.Click+=(s,e)=>CopySunshine();
+            shortcut=Theme.Button("创建桌面快捷方式",false); shortcut.Click+=(s,e)=>CreateShortcut();
+            var exportButtons=new[]{steam,sunshine,shortcut};
+            var integrationIntro=Theme.Label("适用于 Steam、Sunshine 和桌面快捷方式的游戏加速方案。",BodySize,false);
+            integrationIntro.Dock=DockStyle.Fill;
+            integrationIntro.Margin=Padding.Empty;
+            var usage=new[]{
+                "粘贴到 Steam 游戏的「属性 → 通用 → 启动选项」。\n请保留 %command%。",
+                "粘贴到 Sunshine 的「启动前命令」，保留原游戏入口。",
+                "先配置游戏的启动目标。双击桌面快捷方式，先加速再启动游戏。"
+            };
+            for(int index=0;index<exportButtons.Length;index++) {
+                int row=index*2;
+                exports.RowStyles.Add(new RowStyle(SizeType.Absolute,64));
+                var button=exportButtons[index];
+                button.Dock=DockStyle.Fill;
+                button.Margin=new Padding(0,10,16,10);
+                exports.Controls.Add(button,0,row);
+                var help=Theme.Label(usage[index],BodySize,false);
+                help.Dock=DockStyle.Fill;
+                help.Margin=new Padding(0,10,0,10);
+                exports.Controls.Add(help,1,row);
+                if(index==exportButtons.Length-1)continue;
+                exports.RowStyles.Add(new RowStyle(SizeType.Absolute,1));
+                var separator=new Panel { Dock=DockStyle.Fill,BackColor=Theme.Divider,Margin=new Padding(8,0,8,0) };
+                exports.Controls.Add(separator,0,row+1);
+                exports.SetColumnSpan(separator,2);
+            }
+            var exportNote=Theme.Label("移动启动器 EXE 后，请重新复制命令或创建快捷方式。",BodySize,false);exportNote.Dock=DockStyle.Fill;exportNote.Margin=Padding.Empty;
+            var integrationLayout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Padding=Padding.Empty,Margin=Padding.Empty};
+            integrationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));integrationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,32));integrationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,24));integrationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,exports.RowStyles.Cast<RowStyle>().Sum(row=>row.Height)));integrationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,28));
+            integrationLayout.Controls.Add(integrationTitle,0,0);integrationLayout.Controls.Add(integrationIntro,0,1);integrationLayout.Controls.Add(exports,0,2);integrationLayout.Controls.Add(exportNote,0,3);integration.Controls.Add(integrationLayout);
+            stack.RowStyles[1].Height=integration.Padding.Vertical+integration.Margin.Vertical+integrationLayout.RowStyles.Cast<RowStyle>().Sum(row=>row.Height);
+
+            var adOptions=new Card { Dock=DockStyle.Fill,Bordered=true,Padding=new Padding(CardInset,6,CardInset,6),Margin=new Padding(0,0,0,SectionGap) };
+            var adLayout=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty };
+            adLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            adLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,25));
+            adLayout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            closeLeiGodAds=new CheckBox { Text="自动关闭广告",Checked=settings.CloseLeiGodAds,AutoSize=true,
+                Anchor=AnchorStyles.Left,ForeColor=Theme.Ink,Font=Theme.Font(BodySize),Margin=Padding.Empty };
+            closeLeiGodAds.CheckedChanged+=(s,e)=>SaveAdSetting();
+            var adHelp=Theme.Label("雷神开屏广告可能挡住「暂停时长」按钮。勾选后，启动器会尝试自动关闭广告。",BodySize,false);
+            adHelp.Dock=DockStyle.Fill;
+            adHelp.Margin=new Padding(17,0,0,0);
+            adLayout.Controls.Add(closeLeiGodAds,0,0);
+            adLayout.Controls.Add(adHelp,0,1);
+            adOptions.Controls.Add(adLayout);
+            var status=new Card { Dock=DockStyle.Fill,Bordered=true,Margin=Padding.Empty,Padding=new Padding(CardInset,8,CardInset,8) };
+            statusTitle=Theme.Label("准备就绪",SectionSize,true); statusTitle.Dock=DockStyle.Top; statusTitle.Height=44;
+            log=new RichTextBox { Dock=DockStyle.Fill,BorderStyle=BorderStyle.None,BackColor=Theme.Surface,ForeColor=Theme.Muted,ReadOnly=true,Font=Theme.Font(BodySize),DetectUrls=false,WordWrap=true };
+            status.Controls.Add(log); status.Controls.Add(statusTitle);
+            stack.Controls.Add(summary,0,0); stack.Controls.Add(integration,0,1); stack.Controls.Add(adOptions,0,2); stack.Controls.Add(status,0,3);
+            content.Controls.Add(stack); content.Controls.Add(header); Controls.Add(content); Controls.Add(sidebar);
+            Shown+=async(s,e)=>{
+                Initialize();
+                if(checkOnOpen && await CheckForUpdates(this,null))Close();
+            };
+            noticesTimer.Tick+=(s,e)=>{foreach(string message in GameExitSupervisor.ReadNotices()) { AddLog(message,false); statusTitle.Text=message; }}; noticesTimer.Start();
+            FormClosed+=(s,e)=>noticesTimer.Dispose();
+            FormClosing+=(s,e)=>{
+                if(installingUpdate) {e.Cancel=true;return;}
+                if(running!=null) { running.Cancel(); e.Cancel=true; AddLog("正在取消，请等待当前步骤结束。"); }
+            };
+            AutoScaleDimensions=new SizeF(96,96); AutoScaleMode=AutoScaleMode.Dpi; ResumeLayout(true);
+        }
+        LaunchProfile Selected { get { return profiles.SelectedItem as LaunchProfile; } }
+        async Task<bool> CheckForUpdates(Form owner,Button trigger) {
+            if(busy)return false;
+            bool manual=trigger!=null;
+            bool installing=false;
+            if(manual) {trigger.Enabled=false;trigger.Text="检查中…";}
+            var check=pendingUpdateCheck??(pendingUpdateCheck=Task.Run(()=>StartupUpdate.Check()));
+            try {
+                StartupUpdate.Release release;
+                try { release=await check; }
+                catch(Exception e) {
+                    RunLog.Write("检查更新失败："+e.Message);
+                    if(manual&&!owner.IsDisposed)Theme.Notice(owner,"检查更新失败","请稍后重试。");
+                    return false;
+                }
+                if(IsDisposed||owner.IsDisposed||busy||(!manual&&settingsOpen))return false;
+                if(release==null) {
+                    if(manual)Theme.Notice(owner,"已是最新版本","当前无需更新。");
+                    return false;
+                }
+                using(var dialog=new UpdateDialog(release))
+                    if(dialog.ShowDialog(owner)!=DialogResult.OK)return false;
+
+                busy=installingUpdate=installing=true;
+                RefreshSelection();
+                if(manual)trigger.Text="更新中…";
+                FormClosingEventHandler waitForUpdate=(s,e)=>e.Cancel=true;
+                if(owner!=this)owner.FormClosing+=waitForUpdate;
+                try { await Task.Run(()=>StartupUpdate.StartInstall(Program.Executable,release)); }
+                catch(Exception e) { Theme.Error(owner,e);return false; }
+                finally { if(owner!=this)owner.FormClosing-=waitForUpdate; }
+                return true;
+            } finally {
+                if(pendingUpdateCheck==check)pendingUpdateCheck=null;
+                if(installing) {
+                    busy=installingUpdate=false;
+                    if(!IsDisposed)RefreshSelection();
+                }
+                if(manual&&!trigger.IsDisposed) {trigger.Text="检查更新";trigger.Enabled=true;}
+            }
+        }
+        void SaveAdSetting() {
+            if(closeLeiGodAds.Checked==settings.CloseLeiGodAds)return;
+            bool previous=settings.CloseLeiGodAds;
+            settings.CloseLeiGodAds=closeLeiGodAds.Checked;
+            try { store.Save(settings); }
+            catch(Exception e) {
+                settings.CloseLeiGodAds=previous;
+                closeLeiGodAds.Checked=previous;
+                Theme.Error(this,e);
+            }
+        }
+        void Initialize() {
+            add.Enabled=false;
+            if(!settings.SetupCompleted&&!RunSetup()) {
+                RefreshProfiles(null);UpdateClient();AddLog("首次设置尚未完成，点击“设置”继续。");return;
+            }
+            RefreshProfiles(null); UpdateClient();
+            add.Enabled=true;
+            if(settings.Profiles.Count==0) AddLog("点击「添加游戏」，搜索名称并保存。雷神账号请直接在雷神客户端登录。");
+        }
+        void UpdateClient() {
+            bool found=File.Exists(settings.ClientPath);
+            clientState.Text=found?"● 雷神已识别":"○ 未找到雷神，请打开「设置」选择程序";
+            clientState.ForeColor=found?Theme.Success:Theme.Muted;
+        }
+        void AddLog(string text) { AddLog(text,true); }
+        void AddLog(string text,bool persist) { if(IsDisposed) return; log.AppendText(DateTime.Now.ToString("HH:mm:ss")+"   "+text+Environment.NewLine); log.SelectionStart=log.TextLength; log.ScrollToCaret(); if(persist) RunLog.Write(text); }
+        void RefreshProfiles(string id) { profiles.BeginUpdate(); profiles.Items.Clear(); foreach(var p in settings.Profiles) profiles.Items.Add(p); profiles.EndUpdate(); int index=settings.Profiles.FindIndex(p=>p.Id==id); if(index<0 && profiles.Items.Count>0) index=0; profiles.SelectedIndex=index; RefreshSelection(); }
+        void RefreshSelection() {
+            var p=Selected; bool selected=p!=null;
+            foreach(var button in new[]{only,edit,remove})button.Visible=selected;
+            start.Text=selected?(p.TargetType=="None"?"开始加速":"加速并启动"):"添加第一款游戏";
+            start.Enabled=!busy; foreach(var b in new[]{only,edit,remove,steam,sunshine,shortcut}) b.Enabled=selected&&!busy;
+            stop.Enabled=!busy; closeLeiGodAds.Enabled=!busy;
+            add.Enabled=!busy; settingsButton.Enabled=!busy; profiles.Enabled=!busy;
+        }
+        async Task OpenEditor(LaunchProfile profile) {
+            if(openingEditor)return;
+            openingEditor=true;
+            List<GameRecord> catalog;
+            string clientPath=settings.ClientPath;
+            try { catalog=await Task.Run(()=>Catalog.Load(clientPath)); }
+            catch(Exception e) { if(!IsDisposed)Theme.Error(this,e);return; }
+            finally { openingEditor=false; }
+            if(IsDisposed||Disposing)return;
+            using(var dialog=new GameEditor(catalog,profile)) if(dialog.ShowDialog(this)==DialogResult.OK) {
+                try { var result=dialog.Result; int at=settings.Profiles.FindIndex(p=>p.Id==result.Id); if(at<0) settings.Profiles.Add(result); else settings.Profiles[at]=result; store.Save(settings); RefreshProfiles(result.Id); AddLog("已保存："+result.Name); }
+                catch(Exception e) { Theme.Error(this,e); }
+            }
+        }
+        void RemoveSelected() {
+            var p=Selected; if(p==null) return;
+            if(!Theme.Confirm(this,"移除游戏配置？","将从游戏库移除「"+p.Name+"」，已安装的游戏文件会保留。","移除配置"))return;
+            try { settings.Profiles.Remove(p); store.Save(settings); RefreshProfiles(null); } catch(Exception e) { Theme.Error(this,e); }
+        }
+        void OpenSettings() {
+            if(!settings.SetupCompleted){if(RunSetup())Initialize();return;}
+            using(var dialog=new ClientSettingsDialog(settings,CheckForUpdates)) {
+                DialogResult result;
+                settingsOpen=true;
+                try { result=dialog.ShowDialog(this); }
+                finally { settingsOpen=false; }
+                if(dialog.UpdateStaged) {Close();return;}
+                if(result!=DialogResult.OK)return;
+                string selectedId=Selected==null?null:Selected.Id;
+                settings.ClientPath=dialog.ClientPath; settings.TimeoutSeconds=dialog.Timeout;
+                settings.LibraryPaths=dialog.LibraryPaths;int added=0;
+                foreach(var game in dialog.SelectedGames)if(!settings.Profiles.Any(p=>p.GameId==game.GameId || (game.SteamAppId!=""&&p.SteamAppId==game.SteamAppId))) {settings.Profiles.Add(GameLibrary.Profile(game));added++;}
+                try { store.Save(settings);RefreshProfiles(selectedId);UpdateClient();AddLog("设置已保存"+(added>0?"，从扫描结果添加 "+added+" 款游戏。":"。")); } catch(Exception e) { Theme.Error(this,e); }
+            }
+        }
+        bool RunSetup() {
+            using(var dialog=new SetupWizard(settings)) {
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return false;
+                string previousClient=settings.ClientPath;var previousLibraries=settings.LibraryPaths;var previousProfiles=settings.Profiles;
+                settings.ClientPath=dialog.ClientPath;settings.LibraryPaths=dialog.LibraryPaths;settings.SetupCompleted=true;
+                settings.Profiles=settings.Profiles.ToList();
+                foreach(var game in dialog.SelectedGames)if(!settings.Profiles.Any(p=>p.GameId==game.GameId||(game.SteamAppId!=""&&p.SteamAppId==game.SteamAppId)))settings.Profiles.Add(GameLibrary.Profile(game));
+                try {store.Save(settings);return true;}
+                catch(Exception e){settings.ClientPath=previousClient;settings.LibraryPaths=previousLibraries;settings.Profiles=previousProfiles;settings.SetupCompleted=false;Theme.Error(this,e);return false;}
+            }
+        }
+        async Task StopAcceleration() {
+            if(busy)return;
+            busy=true;running=new CancellationTokenSource();RefreshSelection();
+            try {
+                AddLog("手动停止加速：通过图像识别点击雷神顶部“暂停时长”。");
+                IProgress<string> progress=new Progress<string>(text=>{statusTitle.Text=text;AddLog(text);});
+                string result=await VisualTimePause.RunAsync(settings.ClientPath,progress.Report,running.Token,settings.CloseLeiGodAds);
+                statusTitle.Text=result;AddLog(result);
+            } catch(OperationCanceledException) {statusTitle.Text="手动停止已取消";AddLog("图像暂停已取消，结果未确认。");}
+            catch(Exception) {
+                statusTitle.Text=PauseFailureDialog.FailureText;
+                AddLog(PauseFailureDialog.FailureText);
+                PauseFailureDialog.ShowFailure(this,settings.ClientPath);
+            }
+            finally {running.Dispose();running=null;busy=false;RefreshSelection();}
+        }
+        async Task RunSelected(bool launch) {
+            var p=Selected; if(p==null || busy) return;
+            if(!File.Exists(settings.ClientPath)) { OpenSettings(); if(IsDisposed||!File.Exists(settings.ClientPath)) return; }
+            busy=true; running=new CancellationTokenSource(); RefreshSelection(); statusTitle.Text="正在准备 · "+p.Name;
+            var cancel=Theme.Button("取消启动",false); cancel.Dock=DockStyle.Right; cancel.Width=100; cancel.Click+=(s,e)=>running.Cancel(); statusTitle.Controls.Add(cancel);
+            try {
+                AddLog((launch?"加速并启动：":"仅加速：")+p.Name);
+                var progress=new Progress<string>(text=>{statusTitle.Text=text;AddLog(text);});
+                await new LeigodProvider().AccelerateAsync(p.GameId,settings.ClientPath,settings.TimeoutSeconds,progress,running.Token,settings.CloseLeiGodAds);
+                running.Token.ThrowIfCancellationRequested();
+                GameExitSupervisor.Start(p);
+                if(p.PauseTimeOnExit && GameExitSupervisor.Names(p).Length>0) AddLog("游戏退出 5 秒后将自动识别并点击雷神的“暂停时长”。");
+                if(launch && p.TargetType!="None") {
+                    GameLaunch.StartProfile(p); AddLog("游戏启动请求已发送，尚未确认游戏进程。");
+                    statusTitle.Text="启动请求已发送，等待游戏进程";
+                } else statusTitle.Text="加速已连接（仅加速）";
+            } catch(OperationCanceledException) { statusTitle.Text="已取消启动"; AddLog("游戏启动已取消；雷神当前加速状态保留。"); }
+            catch(Exception e) { statusTitle.Text="启动已停止"; AddLog(e.Message); Theme.Error(this,e); }
+            finally { statusTitle.Controls.Remove(cancel); cancel.Dispose(); running.Dispose(); running=null; busy=false; RefreshSelection(); }
+        }
+        void CopySteam() {
+            if(Selected==null) return;
+            try { Clipboard.SetText(LaunchCommands.SteamOption(Program.Executable,Selected.Id)); AddLog("Steam 启动项已复制。粘贴到此游戏的「属性 → 通用 → 启动选项」，保留 %command%。"); }
+            catch(Exception e) { Theme.Error(this,e); }
+        }
+        void CopySunshine() {
+            if(Selected==null) return;
+            try { Clipboard.SetText(LaunchCommands.Accelerate(Program.Executable,Selected.Id)); AddLog("Sunshine 命令已复制。粘贴到此游戏的「启动前命令」；主启动命令仍使用原来的游戏入口。"); }
+            catch(Exception e) { Theme.Error(this,e); }
+        }
+        void CreateShortcut() {
+            var p=Selected;if(p==null)return;
+            using(var save=new SaveFileDialog{Title="创建游戏快捷方式",Filter="Windows 快捷方式|*.lnk",FileName=GameShortcuts.FileName(p),InitialDirectory=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)}) {
+                if(save.ShowDialog(this)!=DialogResult.OK)return;
+                try{GameShortcuts.Create(p,Program.Executable,save.FileName);AddLog("桌面快捷方式已创建。");}
+                catch(Exception e){Theme.Error(this,e);}
+            }
+        }
+    }
+    public sealed class GameEditor : Form {
+        readonly List<GameRecord> catalog; readonly LaunchProfile original; readonly GameListBox games=new GameListBox(false); readonly TextBox search,name,steamId,executable,arguments,working,processNames;
+        readonly CheckBox pauseOnExit;
+        readonly ComboBox target; readonly Label count,feedback; readonly Panel steamRow,exeRow,argsRow,workRow;
+        bool loading=true; string previousTitle=""; readonly System.Windows.Forms.Timer debounce=new System.Windows.Forms.Timer { Interval=220 };
+        public LaunchProfile Result;
+        public GameEditor(List<GameRecord> catalog,LaunchProfile profile) {
+            SuspendLayout();
+            this.catalog=new List<GameRecord>(catalog); original=profile==null?new LaunchProfile():Json.New().Deserialize<LaunchProfile>(Json.New().Serialize(profile));
+            if(profile!=null && !this.catalog.Any(g=>g.Id==profile.GameId)) this.catalog.Add(new GameRecord{Id=profile.GameId,Title=profile.GameTitle==""?profile.Name:profile.GameTitle,English=profile.English,SteamAppId=profile.SteamAppId,ProcessName=profile.ProcessName});
+            Text=profile==null?"添加游戏":"编辑游戏配置"; ClientSize=new Size(960,656); MinimumSize=new Size(920,630); StartPosition=FormStartPosition.CenterParent; BackColor=Theme.Canvas; Font=Theme.Font(9.5f); Icon=Theme.CreateIcon();
+            var footer=Theme.Footer();
+            var save=Theme.Button(profile==null?"添加到我的游戏":"保存配置",true); save.Width=164; save.Dock=DockStyle.Right; save.Click+=(s,e)=>SaveProfile(); AcceptButton=save;
+            var cancel=Theme.Button("取消",false);cancel.Width=88;cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
+            feedback=Theme.Label("可用中文、英文名或拼音找游戏。",10,false);
+            feedback.Dock=DockStyle.Fill;feedback.AccessibleName="配置提示";
+            footer.Controls.Add(feedback);footer.Controls.Add(Theme.ButtonGroup(DockStyle.Right,cancel,save));
+            var left=new Panel { Dock=DockStyle.Left,Width=344,Padding=new Padding(24,24,24,16),BackColor=Theme.Rail };
+            var leftTitle=Theme.Label("选择游戏",18,true); leftTitle.Dock=DockStyle.Top; leftTitle.Height=44;
+            search=new TextBox { BackColor=Theme.Surface,ForeColor=Theme.Ink,Dock=DockStyle.Top,Font=Theme.Font(11),AccessibleName="搜索雷神游戏" };
+            var top=new Panel { Dock=DockStyle.Top,Height=88 }; top.Controls.Add(search); top.Controls.Add(leftTitle);
+            count=Theme.Label("",10,false); count.Dock=DockStyle.Bottom; count.Height=30;
+            games.Dock=DockStyle.Fill; games.SelectedIndexChanged+=(s,e)=>{if(!loading) ApplyGame(games.SelectedItem as GameRecord,true);};
+            left.Controls.Add(games); left.Controls.Add(count); left.Controls.Add(top);
+            var right=new Panel { Dock=DockStyle.Fill,Padding=new Padding(28,24,24,16) };
+            var intro=Theme.Label("怎么启动这款游戏",18,true);intro.Dock=DockStyle.Top;intro.Height=55;
+            var fields=new FlowLayoutPanel { Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true };
+            name=new TextBox(); fields.Controls.Add(Field("配置名称",name));
+            target=new ComboBox{DrawMode=DrawMode.OwnerDrawFixed,DropDownStyle=ComboBoxStyle.DropDownList};
+            target.DrawItem+=(s,e)=>{
+                if(e.Index<0)return;
+                bool editing=(e.State&DrawItemState.ComboBoxEdit)!=0;
+                bool selected=!editing&&(e.State&DrawItemState.Selected)!=0;
+                using(var fill=new SolidBrush(selected?Theme.Soft:Theme.Surface)) e.Graphics.FillRectangle(fill,e.Bounds);
+                var text=Rectangle.Inflate(e.Bounds,-3,0);
+                TextRenderer.DrawText(e.Graphics,target.GetItemText(target.Items[e.Index]),target.Font,text,Theme.Ink,
+                    TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
+                if(!editing)e.DrawFocusRectangle();
+            };
+            target.Items.AddRange(new object[]{"Steam 游戏","本地程序","只加速，不启动游戏"}); target.SelectedIndex=0; fields.Controls.Add(Field("启动方式",target));
+            steamId=new TextBox(); steamRow=Field("Steam App ID",steamId); fields.Controls.Add(steamRow);
+            executable=new TextBox(); exeRow=Field("游戏程序",executable); executable.Width=300;
+            var browse=Theme.Button("浏览",false); browse.SetBounds(325,24,80,44); browse.Click+=(s,e)=>{using(var open=new OpenFileDialog{Filter="可执行程序|*.exe",Title="选择游戏或启动器"}) if(open.ShowDialog(this)==DialogResult.OK) {executable.Text=open.FileName;working.Text=Path.GetDirectoryName(open.FileName);}}; exeRow.Controls.Add(browse); fields.Controls.Add(exeRow);
+            arguments=new TextBox(); argsRow=Field("启动参数（可留空）",arguments); fields.Controls.Add(argsRow);
+            working=new TextBox(); workRow=Field("工作目录（可留空）",working); fields.Controls.Add(workRow);
+            var pauseRow=new Panel { Width=414,Height=62,Margin=new Padding(0,5,0,2) };
+            pauseOnExit=new CheckBox { ForeColor=Theme.Ink, Text="游戏退出后暂停雷神总时长",Checked=original.PauseTimeOnExit,Font=Theme.Font(9.5f),AutoSize=true,Location=new Point(0,4) }; pauseRow.Controls.Add(pauseOnExit);
+            var pauseNote=Theme.Label("退出游戏 5 秒后尝试暂停计时。",10,false);pauseNote.SetBounds(0,32,400,25);pauseRow.Controls.Add(pauseNote);fields.Controls.Add(pauseRow);
+            processNames=new TextBox();fields.Controls.Add(Field("游戏进程（用于退出检测）",processNames));processNames.Text=original.ProcessName;
+            bool sizingFields=false;
+            Action sizeFields=()=>{
+                if(sizingFields)return;
+                int width=fields.Width-SystemInformation.VerticalScrollBarWidth-12;
+                if(width<280)return;
+                sizingFields=true;fields.SuspendLayout();fields.AutoScroll=false;
+                foreach(Control field in fields.Controls) {
+                    field.Width=width;
+                    foreach(Control input in field.Controls) {
+                        if(input==browse||input==executable)continue;
+                        input.Width=Math.Max(60,width-input.Left-4);
+                    }
+                }
+                browse.Left=width-browse.Width-4;
+                executable.Width=browse.Left-12;
+                fields.AutoScroll=true;fields.ResumeLayout(true);sizingFields=false;
+            };
+            fields.SizeChanged+=(s,e)=>sizeFields();
+            Shown+=(s,e)=>sizeFields();
+            target.SelectedIndexChanged+=(s,e)=>UpdateTargetFields();
+            right.Controls.Add(fields); right.Controls.Add(intro); Controls.Add(right); Controls.Add(left); Controls.Add(footer);
+            name.Text=original.Name; steamId.Text=original.SteamAppId; executable.Text=original.Executable; arguments.Text=original.Arguments; working.Text=original.WorkingDirectory; target.SelectedIndex=original.TargetType=="Exe"?1:original.TargetType=="None"?2:0;
+            search.TextChanged+=(s,e)=>{debounce.Stop();debounce.Start();}; debounce.Tick+=(s,e)=>{debounce.Stop();FilterGames();}; FormClosed+=(s,e)=>debounce.Dispose();
+            FilterGames();
+            if(profile!=null) { var g=this.catalog.FirstOrDefault(x=>x.Id==profile.GameId); if(g!=null) { loading=true; games.Items.Clear(); games.Items.Add(g); games.SelectedIndex=0; ApplyGame(g,false); loading=false; count.Text="当前配置；搜索可切换游戏"; } }
+            else { loading=false; if(games.Items.Count>0) {games.SelectedIndex=0;ApplyGame(games.SelectedItem as GameRecord,true);} }
+            UpdateTargetFields();
+            AutoScaleDimensions=new SizeF(96,96); AutoScaleMode=AutoScaleMode.Dpi; ResumeLayout(true);
+        }
+        Panel Field(string text,Control field) {
+            var panel=new Panel { Width=414,Height=73,Margin=new Padding(0,0,0,2) };
+            var label=Theme.Label(text,10,true); label.SetBounds(0,0,390,25); field.AccessibleName=text; field.BackColor=Theme.Surface;field.ForeColor=Theme.Ink;field.Font=Theme.Font(10); field.SetBounds(0,29,389,28); panel.Controls.Add(field); panel.Controls.Add(label); return panel;
+        }
+        void UpdateTargetFields() {
+            var fields=steamRow.Parent;
+            fields.SuspendLayout();
+            steamRow.Visible=target.SelectedIndex==0;
+            exeRow.Visible=target.SelectedIndex==1;
+            argsRow.Visible=target.SelectedIndex==1;
+            workRow.Visible=target.SelectedIndex==1;
+            fields.ResumeLayout(true);
+        }
+        void FilterGames() {
+            string query=search.Text.Trim();
+            bool showHot=query.Length==0;
+            var matches=showHot
+                ? catalog.Where(g=>g.IsHot).OrderBy(g=>g.CatalogOrder).ThenBy(g=>g.Id).ToList()
+                : catalog.Where(g=>(g.Title+" "+g.English+" "+g.Alias).IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0).ToList();
+            var current=games.SelectedItem as GameRecord; bool wasLoading=loading; loading=true;
+            games.BeginUpdate(); games.Items.Clear(); foreach(var g in showHot?matches:matches.Take(200)) games.Items.Add(g); games.EndUpdate();
+            count.Text=showHot ? "雷神热门游戏 · "+matches.Count+" 款" : "找到 "+matches.Count+" 款"+(matches.Count>200?" · 显示前 200 款，请继续输入":"");
+            if(games.Items.Count>0) { int index=current==null?-1:games.Items.Cast<GameRecord>().ToList().FindIndex(g=>g.Id==current.Id); games.SelectedIndex=index<0?0:index; }
+            loading=wasLoading;
+            var selected=games.SelectedItem as GameRecord;
+            if(selected!=null && !loading) ApplyGame(selected,current==null || current.Id!=selected.Id);
+            else if(selected==null) count.Text=showHot?"暂无热门游戏，可输入名称搜索":"没有找到匹配游戏";
+        }
+        void ApplyGame(GameRecord game,bool reset) {
+            if(game==null) return;
+            if(reset) { if(String.IsNullOrWhiteSpace(name.Text) || name.Text==previousTitle) name.Text=game.Title; steamId.Text=game.SteamAppId; processNames.Text=game.ProcessName; target.SelectedIndex=String.IsNullOrWhiteSpace(game.SteamAppId)?2:0; }
+            previousTitle=game.Title;
+        }
+        void ShowValidation(string message,Control input) {
+            feedback.Text=message;
+            feedback.ForeColor=Theme.ErrorText;
+            input.Focus();
+        }
+        void SaveProfile() {
+            var game=games.SelectedItem as GameRecord;
+            if(game==null) { ShowValidation("请先在左侧搜索并选择游戏。",search);return; }
+            if(String.IsNullOrWhiteSpace(name.Text)) { ShowValidation("请填写配置名称。",name);return; }
+            if(target.SelectedIndex==0 && !System.Text.RegularExpressions.Regex.IsMatch(steamId.Text.Trim(),@"^\d+$")) { ShowValidation("请输入 Steam App ID，或选择「只加速」。",steamId);return; }
+            if(target.SelectedIndex==1 && !File.Exists(executable.Text.Trim().Trim('"'))) { ShowValidation("请选择存在的游戏程序。",executable);return; }
+            if(pauseOnExit.Checked && String.IsNullOrWhiteSpace(processNames.Text)) { ShowValidation("请输入游戏本身的进程名，或取消退出后自动暂停。",processNames);return; }
+            Result=original; Result.Name=name.Text.Trim(); Result.GameId=game.Id; Result.GameTitle=game.Title; Result.English=game.English; Result.ProcessName=processNames.Text.Trim(); Result.PauseTimeOnExit=pauseOnExit.Checked;
+            Result.TargetType=target.SelectedIndex==0?"Steam":target.SelectedIndex==1?"Exe":"None"; Result.SteamAppId=steamId.Text.Trim(); Result.Executable=executable.Text.Trim().Trim('"'); Result.Arguments=arguments.Text; Result.WorkingDirectory=working.Text.Trim().Trim('"'); DialogResult=DialogResult.OK;
+        }
+    }
+}
