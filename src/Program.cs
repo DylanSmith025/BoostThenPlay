@@ -10,32 +10,9 @@ using System.Drawing;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using Microsoft.Win32;
 
 namespace GameBoost {
-    public enum ElevationResult { Continue,Relaunched,Cancelled }
-    public static class StartupElevation {
-        public static ProcessStartInfo Request(string executable,string[] arguments,string workingDirectory) {
-            return new ProcessStartInfo(executable,WinArguments.Join(arguments)) {
-                UseShellExecute=true,Verb="runas",WorkingDirectory=workingDirectory
-            };
-        }
-        public static ElevationResult Check(bool administrator,Action requestElevation,string[] arguments=null) {
-            // Steam's wrapper must keep the client token and inherited launch context.
-            if(arguments!=null && arguments.Length>0 && arguments[0]=="--steam")return ElevationResult.Continue;
-            if(administrator)return ElevationResult.Continue;
-            try {requestElevation();return ElevationResult.Relaunched;}
-            catch(Win32Exception e) {if(e.NativeErrorCode==1223)return ElevationResult.Cancelled;throw;}
-        }
-        public static ElevationResult EnsureAdministrator(string[] arguments) {
-            bool administrator;
-            using(var identity=WindowsIdentity.GetCurrent())administrator=new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
-            return Check(administrator,()=>{
-                using(var process=Process.Start(Request(Program.Executable,arguments,Environment.CurrentDirectory))) {
-                    if(process==null)throw new InvalidOperationException("未能启动管理员权限的启动器。");
-                }
-            },arguments);
-        }
-    }
     public static class RunLog {
         public static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"GameBoostLauncher","logs");
         static readonly object gate=new object();
@@ -44,6 +21,44 @@ namespace GameBoost {
         }
     }
     public static class GameLaunch {
+        internal static void FocusSteamGame(LaunchProfile profile,string original) {
+            var names=GameExitSupervisor.Names(profile);
+            if(names.Length==0) {
+                string fallback=String.IsNullOrWhiteSpace(profile.Executable)?original:profile.Executable;
+                names=GameExitSupervisor.Names(new LaunchProfile { ProcessName=Path.GetFileName(fallback) });
+            }
+            if(names.Length==0)return;
+            int session;
+            using(var self=Process.GetCurrentProcess())session=self.SessionId;
+            var elapsed=Stopwatch.StartNew();
+            while(elapsed.ElapsedMilliseconds<60000) {
+                foreach(string name in names) {
+                    var candidates=Process.GetProcessesByName(name);
+                    try {
+                        foreach(var candidate in candidates) {
+                            if(candidate.SessionId!=session)continue;
+                            IntPtr window=candidate.MainWindowHandle;
+                            if(window==IntPtr.Zero)continue;
+                            if(GameBoost.Visual.Desktop.Front(window,true,"游戏")) {
+                                RunLog.Write("游戏已在前台："+profile.Name);
+                                return;
+                            }
+                            RunLog.Write("Windows 未将游戏切到前台："+profile.Name);
+                            return;
+                        }
+                    } catch(InvalidOperationException) {
+                        // A bootstrap process can exit while its windows are being enumerated.
+                    } catch(Win32Exception e) {
+                        RunLog.Write("无法读取游戏窗口："+e.Message);
+                        return;
+                    } finally {
+                        foreach(var candidate in candidates)candidate.Dispose();
+                    }
+                }
+                Thread.Sleep(400);
+            }
+            RunLog.Write("等待游戏主窗口超时："+profile.Name);
+        }
         public static Process StartOriginal(string executable,string[] arguments,string workingDirectory) {
             if(String.IsNullOrWhiteSpace(executable) || !Path.IsPathRooted(executable) || !File.Exists(executable)) throw new FileNotFoundException("没有找到游戏启动文件："+executable);
             using(new TotalTimeGuard()) return Process.Start(new ProcessStartInfo(executable,WinArguments.Join(arguments)) { UseShellExecute=false,WorkingDirectory=String.IsNullOrWhiteSpace(workingDirectory)?Path.GetDirectoryName(executable):workingDirectory });
@@ -60,31 +75,84 @@ namespace GameBoost {
     }
     public static class Program {
         public const string DisplayName="BoostThenPlay";
+        const string CompatibilityLayers=@"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
         [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
         static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
         public static string Executable { get { return Application.ExecutablePath; } }
         [STAThread]
         public static int Main(string[] args) {
+            bool administrator;
+            using(var identity=WindowsIdentity.GetCurrent())
+                administrator=new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+            bool defaultAdministrator=administrator&&RequiresCompatibilitySetting(args)&&IsDefaultAdminConfigured(Executable);
+            Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+            return Run(args,administrator,defaultAdministrator,message=>ShowAdministratorNotice(message,30000));
+        }
+        internal static bool RequiresCompatibilitySetting(string[] args) {
+            if(args.Length==2&&(args[0]==StartupUpdate.ApplyArgument||args[0]=="--accelerate"))return false;
+            return !IsWatchRequest(args);
+        }
+        static bool IsWatchRequest(string[] args) { return args.Length>=2&&args.Length<=4&&args[0]=="--watch"; }
+        internal static bool HasRunAsAdminLayer(string value) {
+            return value!=null&&Regex.IsMatch(value,@"(?:^|[\s~])RUNASADMIN(?:\s|$)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+        }
+        internal static bool IsDefaultAdminConfigured(string executable) {
+            foreach(var root in new[]{Registry.CurrentUser,Registry.LocalMachine}) {
+                try {
+                    using(var key=root.OpenSubKey(CompatibilityLayers))
+                        if(key!=null&&HasRunAsAdminLayer(key.GetValue(executable) as string))return true;
+                } catch(UnauthorizedAccessException) {}
+                catch(System.Security.SecurityException) {}
+                catch(IOException) {}
+            }
+            return false;
+        }
+        internal static void ShowAdministratorNotice(string message,int timeoutMs) {
+            using(var dialog=new LauncherAlert("请设置为管理员运行",message,horizontalInset:47,headingGap:25,clientHeight:314,topInset:51,
+                closePosition:new Point(343,253)) {
+                StartPosition=FormStartPosition.CenterScreen,ShowInTaskbar=true
+            })
+            using(var timeout=new System.Windows.Forms.Timer { Interval=timeoutMs }) {
+                timeout.Tick+=(sender,e)=>{
+                    timeout.Stop();
+                    dialog.Close();
+                };
+                timeout.Start();
+                dialog.ShowDialog();
+            }
+        }
+        internal static int Run(string[] args,bool administrator,bool defaultAdministrator,Action<string> showNotice) {
+            bool requiresSetting=RequiresCompatibilitySetting(args);
+            if(!administrator||(requiresSetting&&!defaultAdministrator)) {
+                RunLog.Write(!administrator?"启动权限检查：当前没有管理员权限，显示设置提示。":"启动权限检查：未设置默认管理员运行，显示设置提示。");
+                showNotice("1. 右键 BoostThenPlay.exe，选择「属性 → 兼容性」。\n"+
+                    "2. 勾选「以管理员身份运行此程序」，点击「确定」。\n"+
+                    "3. 再重新打开应用。");
+                RunLog.Write("权限提示已关闭，程序退出。");
+                return 2;
+            }
             try {
                 if(args.Length==2 && args[0]==StartupUpdate.ApplyArgument)
                     return StartupUpdate.Apply(Executable,args[1]);
-                var elevation=StartupElevation.EnsureAdministrator(args);
-                if(elevation!=ElevationResult.Continue) {
-                    if(elevation==ElevationResult.Cancelled)RunLog.Write("已取消管理员授权，程序退出。");
-                    return elevation==ElevationResult.Cancelled?2:0;
-                }
                 int identityResult=SetCurrentProcessExplicitAppUserModelID("BoostThenPlay.GameBoostLauncher");
                 if(identityResult<0)RunLog.Write("未能设置启动器的任务栏标识："+identityResult.ToString("X8"));
-                Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-                RunLog.Write(args.Length>0&&args[0]=="--steam"?"Steam 启动：保留 Steam 的权限和启动环境。":"启动权限检查：已是管理员，继续运行。");
+                RunLog.Write(requiresSetting?"启动权限检查：已设置默认管理员运行且当前权限有效。":"启动权限检查：当前管理员权限有效，继续运行。");
                 var store=SettingsStore.Default(); var settings=store.Load();
-                if(args.Length==0 || (args.Length==1 && args[0]==StartupUpdate.RestartArgument)) {
+                if(args.Length==0 || (args.Length<=2 && args[0]==StartupUpdate.RestartArgument)) {
+                    string stageId=args.Length==2?args[1]:null;
+                    Task.Run(()=>StartupUpdate.CleanupOnStartup(Executable,stageId));
                     Application.Run(new MainForm(store,settings,checkOnOpen:args.Length==0)); return 0;
                 }
-                if(args.Length==2 && args[0]=="--watch") {
+                if(IsWatchRequest(args)) {
                     var watched=settings.Profiles.FirstOrDefault(p=>p.Id==args[1]);
                     if(watched==null) return 0;
-                    return GameExitSupervisor.Run(store,settings,watched);
+                    int launchingPid=0;
+                    Guid readyId=Guid.Empty;
+                    if(args.Length>=3 && (!Int32.TryParse(args[2],out launchingPid) || launchingPid<=0))
+                        throw new ArgumentException("退出监控启动参数无效。");
+                    if(args.Length==4 && (!Guid.TryParseExact(args[3],"N",out readyId) || readyId==Guid.Empty))
+                        throw new ArgumentException("退出监控就绪参数无效。");
+                    return GameExitSupervisor.Run(store,settings,watched,launchingPid,readyId);
                 }
                 if(args.Length<2 || !(new[]{"--steam","--accelerate","--launch"}).Contains(args[0])) throw new ArgumentException("启动参数无效。直接打开程序即可管理游戏配置。");
                 var profile=settings.Profiles.FirstOrDefault(p=>p.Id==args[1]);
@@ -127,23 +195,31 @@ namespace GameBoost {
             Shown+=async (s,e)=>await RunAsync();
             AutoScaleDimensions=new SizeF(96,96); AutoScaleMode=AutoScaleMode.Dpi; ResumeLayout(true);
         }
+        internal static IntPtr AdActivationOwner(string mode,bool closeAds,IntPtr progressWindow) {
+            return mode=="--launch" && closeAds ? progressWindow : IntPtr.Zero;
+        }
         async Task RunAsync() {
             try {
                 int resultCode=0;
                 RunLog.Write("开始："+profile.Name);
                 var progress=new Progress<string>(text=>{ state.Text=text; RunLog.Write(text); });
-                await new LeigodProvider().AccelerateAsync(profile.GameId,settings.ClientPath,settings.TimeoutSeconds,progress,cancel.Token,settings.CloseLeiGodAds);
+                // Closing ads brings LeiGod to the foreground and can interrupt Steam Remote Play.
+                bool closeAds=mode!="--steam" && settings.CloseLeiGodAds;
+                IntPtr adOwner=AdActivationOwner(mode,closeAds,Handle);
+                await new LeigodProvider().AccelerateAsync(profile.GameId,settings.ClientPath,settings.TimeoutSeconds,progress,cancel.Token,closeAds,adOwner);
+                cancel.Token.ThrowIfCancellationRequested();
+                await GameExitSupervisor.PrepareAsync(this,profile,cancel.Token);
                 cancel.Token.ThrowIfCancellationRequested();
                 if(mode=="--steam") {
-                    state.Text="正在启动游戏…"; RunLog.Write("加速成功，交还 Steam 游戏启动命令。");
+                    state.Text="正在启动游戏…";
                     using(var process=GameLaunch.StartOriginal(original[0],original.Skip(1).ToArray(),Environment.CurrentDirectory)) {
                         Hide();
-                        Task watch=profile.PauseTimeOnExit?Task.Run(()=>GameExitSupervisor.Run(SettingsStore.Default(),settings,profile)):Task.FromResult(0);
+                        RunLog.Write("加速成功，已执行 Steam 游戏启动命令。");
+                        Task focus=Task.Run(()=>GameLaunch.FocusSteamGame(profile,original[0]));
                         if(process!=null) { await Task.Run(()=>process.WaitForExit()); resultCode=process.ExitCode; }
-                        await watch;
+                        await focus;
                     }
-                } else if(mode=="--launch") { GameExitSupervisor.Start(profile); GameLaunch.StartProfile(profile); RunLog.Write("游戏启动请求已发送，尚未确认游戏进程。"); }
-                else if(mode=="--accelerate") GameExitSupervisor.Start(profile);
+                } else if(mode=="--launch") { GameLaunch.StartProfile(profile); RunLog.Write("游戏启动请求已发送，尚未确认游戏进程。"); }
                 ExitStatus=resultCode; Close();
             } catch(OperationCanceledException) { RunLog.Write("已取消启动；雷神当前状态保留。"); ExitStatus=2; Close(); }
             catch(Exception e) { RunLog.Write("错误："+e.Message); state.Text="启动已停止"; Theme.Notice(this,"未能完成加速启动",e.Message); ExitStatus=3; Close(); }

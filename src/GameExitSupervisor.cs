@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -11,7 +12,18 @@ namespace GameBoost {
     public sealed class PauseSupersededException : Exception {}
     public sealed class TotalTimeGuard : IDisposable {
         readonly Mutex mutex=new Mutex(false,@"Local\GameBoostLauncher.TotalTimePause"); bool held;
-        public TotalTimeGuard() { try { held=mutex.WaitOne(45000); } catch(AbandonedMutexException) { held=true; } if(!held) {mutex.Dispose();throw new InvalidOperationException("另一个计时操作尚未结束，请稍后重试。");} }
+        public TotalTimeGuard():this(CancellationToken.None) {}
+        internal TotalTimeGuard(CancellationToken cancellation) {
+            try {
+                held=cancellation.CanBeCanceled
+                    ? WaitHandle.WaitAny(new WaitHandle[]{mutex,cancellation.WaitHandle},45000)==0
+                    : mutex.WaitOne(45000);
+            } catch(AbandonedMutexException) { held=true; }
+            if(held)return;
+            mutex.Dispose();
+            cancellation.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("另一个计时操作尚未结束，请稍后重试。");
+        }
         public void Dispose() { if(held) {held=false;mutex.ReleaseMutex();}mutex.Dispose(); }
     }
     public sealed class GameExitState {
@@ -26,6 +38,8 @@ namespace GameBoost {
         }
     }
     public static class GameExitSupervisor {
+        internal const int ExitConfirmationSeconds=2;
+        const int ProcessDetectionSeconds=150, WatchReadyTimeoutMs=3000;
         static readonly string leases=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"GameBoostLauncher","watchers");
         static readonly string notices=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"GameBoostLauncher","notices");
         public static bool MayPause(int expectedGame,int activeGame,int otherWatchers) { return otherWatchers==0 && (activeGame==0 || activeGame==expectedGame); }
@@ -37,12 +51,59 @@ namespace GameBoost {
             foreach(string name in names) try { var processes=Process.GetProcessesByName(name); try { if(processes.Length>0) return true; } finally { foreach(var p in processes) p.Dispose(); } } catch {}
             return false;
         }
-        public static void Start(LaunchProfile profile) {
-            if(!profile.PauseTimeOnExit) return;
-            if(Names(profile).Length==0) { RunLog.Write("未配置游戏进程，未启用退出后自动暂停："+profile.Name); return; }
-            using(new TotalTimeGuard()) using(var worker=Process.Start(new ProcessStartInfo(Program.Executable,"--watch "+profile.Id) { UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory })) {
-                if(worker!=null) { WriteLease(LeaseFile(worker.Id),worker,profile.GameId,DateTime.UtcNow.AddSeconds(150).Ticks); RemoveIntents(profile.GameId); }
+        internal static async Task<bool> PrepareAsync(Form owner,LaunchProfile profile,CancellationToken cancellation) {
+            if(!profile.PauseTimeOnExit)return false;
+            string reason;
+            try {
+                if(Names(profile).Length==0)reason="未配置游戏进程。";
+                else if(await Task.Run(()=>StartAndWait(profile,cancellation),cancellation))return true;
+                else reason="未收到退出监控的就绪确认。";
+            } catch(OperationCanceledException) { throw; }
+            catch(Exception e) {
+                RunLog.Write("退出监控启动失败："+e.Message);
+                reason="无法启动退出监控。";
             }
+            cancellation.ThrowIfCancellationRequested();
+            string message=reason+"退出「"+profile.Name+"」后，请手动暂停雷神时长。";
+            Notice(message,true);
+            LauncherAlert.ShowTimed(owner,"本次需手动暂停",message);
+            return false;
+        }
+        static string ReadyEventName(Guid id) { return @"Local\GameBoostLauncher.WatchReady."+id.ToString("N"); }
+        static bool StartAndWait(LaunchProfile profile,CancellationToken cancellation) {
+            cancellation.ThrowIfCancellationRequested();
+            var id=Guid.NewGuid();
+            string processId;
+            using(var current=Process.GetCurrentProcess())processId=current.Id.ToString();
+            string args=WinArguments.Join(new[]{"--watch",profile.Id,processId,id.ToString("N")});
+            using(var ready=new EventWaitHandle(false,EventResetMode.ManualReset,ReadyEventName(id)))
+            using(var worker=Process.Start(new ProcessStartInfo(Program.Executable,args) { UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory })) {
+                if(worker==null)return false;
+                bool confirmed=false;
+                try {
+                    confirmed=WaitForReady(ready,()=>worker.HasExited,cancellation,WatchReadyTimeoutMs);
+                    return confirmed;
+                } finally {
+                    if(!confirmed)try {
+                        if(!worker.HasExited)worker.Kill();
+                        if(worker.WaitForExit(500))File.Delete(LeaseFile(worker.Id));
+                    } catch(Exception e) { RunLog.Write("未能清理未就绪的退出监控："+e.Message); }
+                }
+            }
+        }
+        internal static bool WaitForReady(WaitHandle ready,Func<bool> hasExited,CancellationToken cancellation,int timeoutMs) {
+            var elapsed=Stopwatch.StartNew();
+            int remaining;
+            while((remaining=timeoutMs-(int)elapsed.ElapsedMilliseconds)>0) {
+                cancellation.ThrowIfCancellationRequested();
+                if(hasExited())return false;
+                if(ready.WaitOne(Math.Min(50,remaining))) {
+                    cancellation.ThrowIfCancellationRequested();
+                    return !hasExited();
+                }
+            }
+            cancellation.ThrowIfCancellationRequested();
+            return false;
         }
         static string LeaseFile(int pid) { return Path.Combine(leases,pid+".json"); }
         static void WriteLease(string file,Process process,int gameId,long expires) {
@@ -56,7 +117,7 @@ namespace GameBoost {
             try { File.Delete(IntentFile(gameId)); } catch {}
         }
         static void AddLease(int gameId,bool active) {
-            using(new TotalTimeGuard()) using(var process=Process.GetCurrentProcess()) { WriteLease(LeaseFile(process.Id),process,gameId,active?Int64.MaxValue:DateTime.UtcNow.AddSeconds(150).Ticks); RemoveIntents(gameId); }
+            using(new TotalTimeGuard()) using(var process=Process.GetCurrentProcess()) { WriteLease(LeaseFile(process.Id),process,gameId,active?Int64.MaxValue:DateTime.UtcNow.AddSeconds(ProcessDetectionSeconds).Ticks); RemoveIntents(gameId); }
         }
         static void RemoveLease() { try { File.Delete(LeaseFile(Process.GetCurrentProcess().Id)); } catch {} }
         static int OtherLeases() {
@@ -71,8 +132,7 @@ namespace GameBoost {
         }
         public static int ActiveGame(string clientPath) {
             string root=Path.Combine(Path.GetDirectoryName(clientPath),"resources","llogs");
-            if(!Directory.Exists(root)) return -1;
-            string file=Directory.GetFiles(root,"socket-*.log").Where(f=>Regex.IsMatch(Path.GetFileName(f),@"^socket-\d{4}-\d{2}-\d{2}\.log$")).OrderByDescending(f=>f,StringComparer.Ordinal).FirstOrDefault();
+            string file=LeiGodLogTail.Latest(root,"socket-");
             if(file==null) return -1;
             string[] lines=NativeTimeSession.ReadTail(file,512*1024).Split('\n');
             for(int i=lines.Length-1;i>=0;i--) {
@@ -86,16 +146,22 @@ namespace GameBoost {
             }
             return -1;
         }
-        static void Notice(string text,bool failed) {
+        internal static void Notice(string text,bool failed) {
             RunLog.Write(text);
             try { Directory.CreateDirectory(notices); File.WriteAllText(Path.Combine(notices,DateTime.UtcNow.Ticks+".json"),Json.New().Serialize(new Dictionary<string,object>{{"text",text},{"error",failed}})); } catch {}
         }
-        public static int Run(SettingsStore store,LauncherSettings settings,LaunchProfile profile) {
+        public static int Run(SettingsStore store,LauncherSettings settings,LaunchProfile profile,int launchingPid=0,Guid readyId=default(Guid)) {
             if(!profile.PauseTimeOnExit || Names(profile).Length==0) return 0;
             string clientPath=settings.ClientPath;
+            bool initialized=false;
             try {
-                AddLease(profile.GameId,false);
-                var state=new GameExitState(TimeSpan.FromSeconds(5)); var names=Names(profile); DateTime deadline=DateTime.UtcNow.AddSeconds(150);
+                using(new TotalTimeGuard()) {
+                    AddLease(profile.GameId,false);
+                    if(launchingPid>0) File.Delete(Path.Combine(leases,launchingPid+"."+profile.GameId+".intent.json"));
+                    if(readyId!=Guid.Empty)using(var ready=EventWaitHandle.OpenExisting(ReadyEventName(readyId)))ready.Set();
+                }
+                initialized=true;
+                var state=new GameExitState(TimeSpan.FromSeconds(ExitConfirmationSeconds)); var names=Names(profile); DateTime deadline=DateTime.UtcNow.AddSeconds(ProcessDetectionSeconds);
                 RunLog.Write("后台检测游戏退出："+profile.Name);
                 while(true) {
                     bool alive=Running(names);
@@ -114,12 +180,14 @@ namespace GameBoost {
                                 if(Running(names)||!MayPause(profile.GameId,ActiveGame(latest.ClientPath),OtherLeases()))throw new PauseSupersededException();
                             };
                             checkActivity();
-                            RunLog.Write("游戏已退出 5 秒，正在识别雷神的暂停按钮："+profile.Name);
-                            string result=AutoPausePrompt.Run(token=>{
+                            RunLog.Write("游戏已退出 "+ExitConfirmationSeconds+" 秒，正在识别雷神的暂停按钮："+profile.Name);
+                            Func<CancellationToken,Action,string> attempt=(token,keepPromptAbove)=>{
                                 checkActivity();token.ThrowIfCancellationRequested();
                                 return VisualTimePause.Run(latest.ClientPath,RunLog.Write,token,checkActivity,
-                                    foregroundRetryMs:2500,closeAds:latest.CloseLeiGodAds);
-                            },RunLog.Write);
+                                    foregroundRetryMs:2500,closeAds:latest.CloseLeiGodAds,keepPromptAbove:keepPromptAbove,
+                                    minimizeAfterPause:latest.MinimizeLeiGodAfterPause);
+                            };
+                            string result=AutoPausePrompt.Run(attempt,RunLog.Write);
                             Notice(result,false);
                             return 0;
                         } } catch(PauseSupersededException) {
@@ -127,14 +195,21 @@ namespace GameBoost {
                             RunLog.Write("检测到新的游戏活动，跳过总时长暂停。");return 0;
                         }
                     }
-                    if(!state.Seen && DateTime.UtcNow>deadline) { RunLog.Write("未检测到游戏启动，未更改总时长："+profile.Name); return 0; }
-                    Thread.Sleep(900);
+                    if(!state.Seen && DateTime.UtcNow>deadline) {
+                        string message="在 "+ProcessDetectionSeconds+" 秒内未检测到「"+profile.Name+"」的游戏进程。请检查配置中的进程名，本次退出游戏后请手动暂停雷神时长。";
+                        Notice(message,true);
+                        LauncherAlert.ShowTimed(null,"未检测到游戏进程",message);
+                        return 0;
+                    }
+                    Thread.Sleep(state.Seen?250:900);
                 }
             } catch(OperationCanceledException e) {
                 Notice(e.Message,false);return 0;
-            } catch(Exception) {
+            } catch(Exception e) {
+                RunLog.Write("自动暂停失败："+e.GetType().Name+"，"+e.Message);
+                if(!initialized&&readyId!=Guid.Empty)return 1;
                 Notice(PauseFailureDialog.FailureText,true);
-                PauseFailureDialog.ShowFailure(null,clientPath);
+                PauseFailureDialog.ShowFailure(null,clientPath,autoCloseMs:5000);
                 return 1;
             }
             finally { try {using(new TotalTimeGuard()) RemoveLease();}catch{RemoveLease();} }

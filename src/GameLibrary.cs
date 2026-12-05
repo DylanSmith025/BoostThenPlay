@@ -73,6 +73,10 @@ namespace GameBoost {
             }
             return found.Values.OrderBy(g=>g.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
         }
+        internal static bool AlreadyAdded(InstalledGame game,IEnumerable<LaunchProfile> profiles) {
+            return profiles.Any(profile=>profile.GameId==game.GameId ||
+                (!String.IsNullOrEmpty(game.SteamAppId)&&profile.SteamAppId==game.SteamAppId));
+        }
         public static LaunchProfile Profile(InstalledGame game) {
             if(game.GameId<=0)throw new InvalidOperationException("此游戏尚未匹配雷神目录。");
             return new LaunchProfile{Name=game.Name,GameTitle=game.Name,GameId=game.GameId,SteamAppId=game.SteamAppId,TargetType=game.Platform=="Steam"?"Steam":"Exe",Executable=game.Executable,WorkingDirectory=game.Folder,ProcessName=game.ProcessName,PauseTimeOnExit=!String.IsNullOrWhiteSpace(game.ProcessName)};

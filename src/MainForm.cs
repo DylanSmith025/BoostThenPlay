@@ -142,48 +142,56 @@ namespace GameBoost {
         }
     }
     public sealed class MainForm : Form {
-        const int CardInset=20, SectionGap=12, ActionInset=14, ManagementButtonWidth=104;
+        const int HomeSpacing=12, ManagementButtonWidth=104;
         const float BodySize=10, SectionSize=12;
         readonly SettingsStore store; readonly LauncherSettings settings;
         bool openingEditor; readonly GameListBox profiles=new GameListBox(true);
         readonly Label clientState,statusTitle; readonly RichTextBox log;
         readonly TableLayoutPanel stack;
-        readonly Button add,start,only,stop,edit,remove,steam,sunshine,shortcut,settingsButton;
-        readonly CheckBox closeLeiGodAds;
+        readonly Button add,start,only,stop,edit,remove,steam,shortcut,settingsButton;
+        readonly CheckBox closeLeiGodAds,minimizeLeiGodAfterPause;
         CancellationTokenSource running; bool busy,installingUpdate,settingsOpen;
         Task<StartupUpdate.Release> pendingUpdateCheck;
         readonly System.Windows.Forms.Timer noticesTimer=new System.Windows.Forms.Timer { Interval=1500 };
         public MainForm(SettingsStore store,LauncherSettings settings,bool checkOnOpen=false) {
             SuspendLayout();
             this.store=store; this.settings=settings;
-            Text=Program.DisplayName; ClientSize=new Size(1080,740); MinimumSize=new Size(980,700); StartPosition=FormStartPosition.CenterScreen; BackColor=Theme.Canvas; Font=Theme.Font(10); Icon=Theme.CreateIcon();
-            var sidebar=new Panel { Dock=DockStyle.Left,Width=224,BackColor=Theme.Rail,Padding=new Padding(16,24,16,20) };
+            Text=Program.DisplayName; ClientSize=new Size(1080,650); MinimumSize=new Size(980,640); StartPosition=FormStartPosition.CenterScreen; BackColor=Theme.Canvas; Font=Theme.Font(10); Icon=Theme.CreateIcon();
+            var sidebar=new Panel { Dock=DockStyle.Left,Width=224,BackColor=Theme.Rail,Padding=new Padding(19,9,19,24) };
             var brand=Theme.Label(Program.DisplayName,14,true); brand.Dock=DockStyle.Top; brand.Height=52;brand.ForeColor=Theme.RailText;brand.Padding=new Padding(8,0,0,0);
-            var section=Theme.Label("游戏库",BodySize,false); section.Dock=DockStyle.Top; section.Height=36;section.ForeColor=Theme.RailMuted;section.Padding=new Padding(8,0,0,0);
+            var libraryGap=new Panel { Dock=DockStyle.Top,Height=31 };
             var versionLabel=Theme.Label(StartupUpdate.VersionLabel,BodySize,false);
             versionLabel.Dock=DockStyle.Bottom;
             versionLabel.Height=28;
             versionLabel.Padding=new Padding(8,0,0,0);
             versionLabel.ForeColor=Theme.RailMuted;
-            var libraryActions=new Panel { Dock=DockStyle.Top,Height=52,Padding=new Padding(0,0,0,8) };
-            add=Theme.Button("＋ 添加游戏",false);
-            add.Dock=DockStyle.Fill;
+            clientState=Theme.Label("正在检测加速器…",BodySize,false);
+            clientState.Dock=DockStyle.Bottom;clientState.Height=24;clientState.Padding=versionLabel.Padding;
+            clientState.ForeColor=Theme.RailMuted;
+            settingsButton=Theme.Button("设置",false);
+            settingsButton.Click+=(s,e)=>OpenSettings();
+            add=Theme.Button("添加游戏",false);
             add.Click+=async(s,e)=>await OpenEditor(null);
-            libraryActions.Controls.Add(add);
+            const int libraryButtonGap=10;
+            var libraryActions=new TableLayoutPanel {
+                Dock=DockStyle.Top,ColumnCount=1,RowCount=3,
+                Height=settingsButton.Height+add.Height+2*libraryButtonGap,
+                Padding=new Padding(0,0,0,libraryButtonGap)
+            };
+            libraryActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            libraryActions.RowStyles.Add(new RowStyle(SizeType.Absolute,settingsButton.Height));
+            libraryActions.RowStyles.Add(new RowStyle(SizeType.Absolute,libraryButtonGap));
+            libraryActions.RowStyles.Add(new RowStyle(SizeType.Absolute,add.Height));
+            settingsButton.Dock=add.Dock=DockStyle.Fill;
+            settingsButton.Margin=add.Margin=Padding.Empty;
+            libraryActions.Controls.Add(settingsButton,0,0);
+            libraryActions.Controls.Add(add,0,2);
             profiles.Dock=DockStyle.Fill; profiles.SelectedIndexChanged+=(s,e)=>RefreshSelection();
-            sidebar.Controls.Add(profiles); sidebar.Controls.Add(versionLabel); sidebar.Controls.Add(libraryActions); sidebar.Controls.Add(section); sidebar.Controls.Add(brand);
-            var content=new Panel { Dock=DockStyle.Fill,Padding=new Padding(24,24,24,16) };
-            var header=new Panel { Dock=DockStyle.Top,Height=72 };
-            var pageTitle=Theme.Label("我的游戏",22,true); pageTitle.SetBounds(CardInset,0,230,40); header.Controls.Add(pageTitle);
-            clientState=Theme.Label("正在检测雷神…",BodySize,false);clientState.SetBounds(CardInset,44,380,24);header.Controls.Add(clientState);
-            settingsButton=Theme.Button("设置",false); settingsButton.Width=ManagementButtonWidth; settingsButton.Click+=(s,e)=>OpenSettings();
-            var headerActions=Theme.ButtonGroup(DockStyle.Right,settingsButton);
-            headerActions.Padding=new Padding(0,8,CardInset,0);
-            header.Controls.Add(headerActions);
-
+            sidebar.Controls.Add(profiles); sidebar.Controls.Add(clientState); sidebar.Controls.Add(versionLabel); sidebar.Controls.Add(libraryActions); sidebar.Controls.Add(libraryGap); sidebar.Controls.Add(brand);
+            var content=new Panel { Dock=DockStyle.Fill,Padding=new Padding(HomeSpacing) };
             stack=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Margin=Padding.Empty,Padding=Padding.Empty };
-            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); stack.RowStyles.Add(new RowStyle(SizeType.Absolute,0)); stack.RowStyles.Add(new RowStyle(SizeType.Absolute,0)); stack.RowStyles.Add(new RowStyle(SizeType.Absolute,68)); stack.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            var summary=new Card { Dock=DockStyle.Fill,Bordered=true,Padding=new Padding(ActionInset,ActionInset,CardInset,ActionInset),Margin=new Padding(0,0,0,SectionGap) };
+            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); stack.RowStyles.Add(new RowStyle(SizeType.Percent,100)); stack.RowStyles.Add(new RowStyle(SizeType.Absolute,0)); stack.RowStyles.Add(new RowStyle(SizeType.Absolute,0)); stack.RowStyles.Add(new RowStyle(SizeType.Absolute,0));
+            var summary=new Card { Dock=DockStyle.Fill,Bordered=true,Padding=new Padding(HomeSpacing),Margin=Padding.Empty };
             var actions=new Panel { Dock=DockStyle.Top,Height=44 };
             start=Theme.Button("加速并启动",true); start.Width=168;start.Font=Theme.Font(11,true);
             start.Click+=async(s,e)=>{if(Selected==null) await OpenEditor(null); else await RunSelected(true);};
@@ -194,34 +202,31 @@ namespace GameBoost {
             actions.Controls.Add(Theme.ButtonGroup(DockStyle.Left,start,only,stop));
             actions.Controls.Add(Theme.ButtonGroup(DockStyle.Right,edit,remove));
             summary.Controls.Add(actions);
-            stack.RowStyles[0].Height=actions.Height+summary.Padding.Vertical+summary.Margin.Vertical;
-            var integration=new Card { Dock=DockStyle.Fill,Bordered=true,Padding=new Padding(CardInset,12,CardInset,12),Margin=new Padding(0,0,0,SectionGap) };
-            var integrationTitle=Theme.Label("启动入口",SectionSize,true); integrationTitle.Dock=DockStyle.Fill;integrationTitle.Margin=Padding.Empty;
-            var exports=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=2,RowCount=5,Margin=Padding.Empty,Padding=Padding.Empty };
-            exports.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,192));
+            stack.RowStyles[3].Height=actions.Height+summary.Padding.Vertical;
+            var integration=new Card { Dock=DockStyle.Fill,Bordered=true,Padding=new Padding(HomeSpacing),Margin=new Padding(0,0,0,HomeSpacing) };
+            var integrationTitle=Theme.Label("启动入口",SectionSize,true); integrationTitle.Dock=DockStyle.Fill;integrationTitle.Margin=Padding.Empty;integrationTitle.TextAlign=ContentAlignment.TopLeft;
+            var integrationHint=Theme.Label("Steam 启动项与桌面快捷方式任选其一。已用 Steam 加速时，Sunshine 勿再预加速。",9.5f,false);
+            integrationHint.Dock=DockStyle.Fill;integrationHint.Margin=new Padding(0,HomeSpacing/2,0,0);
+            var exports=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=2,RowCount=3,Margin=Padding.Empty,Padding=Padding.Empty };
+            exports.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,160));
             exports.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             steam=Theme.Button("复制 Steam 启动项",false); steam.Click+=(s,e)=>CopySteam();
-            sunshine=Theme.Button("复制 Sunshine 命令",false); sunshine.Click+=(s,e)=>CopySunshine();
             shortcut=Theme.Button("创建桌面快捷方式",false); shortcut.Click+=(s,e)=>CreateShortcut();
-            var exportButtons=new[]{steam,sunshine,shortcut};
-            var integrationIntro=Theme.Label("适用于 Steam、Sunshine 和桌面快捷方式的游戏加速方案。",BodySize,false);
-            integrationIntro.Dock=DockStyle.Fill;
-            integrationIntro.Margin=Padding.Empty;
+            var exportButtons=new[]{steam,shortcut};
             var usage=new[]{
-                "粘贴到 Steam 游戏的「属性 → 通用 → 启动选项」。\n请保留 %command%。",
-                "粘贴到 Sunshine 的「启动前命令」，保留原游戏入口。",
-                "先配置游戏的启动目标。双击桌面快捷方式，先加速再启动游戏。"
+                "右键点击需要加速的Steam游戏，选择「属性 → 通用 → 启动选项」，粘贴进去即可。",
+                "创建桌面快捷方式，先自动加速再启动游戏。"
             };
             for(int index=0;index<exportButtons.Length;index++) {
                 int row=index*2;
-                exports.RowStyles.Add(new RowStyle(SizeType.Absolute,64));
+                exports.RowStyles.Add(new RowStyle(SizeType.Absolute,35+HomeSpacing));
                 var button=exportButtons[index];
                 button.Dock=DockStyle.Fill;
-                button.Margin=new Padding(0,10,16,10);
+                button.Margin=new Padding(0,HomeSpacing/2,19,HomeSpacing/2);
                 exports.Controls.Add(button,0,row);
                 var help=Theme.Label(usage[index],BodySize,false);
                 help.Dock=DockStyle.Fill;
-                help.Margin=new Padding(0,10,0,10);
+                help.Margin=new Padding(0,HomeSpacing/2,0,HomeSpacing/2);
                 exports.Controls.Add(help,1,row);
                 if(index==exportButtons.Length-1)continue;
                 exports.RowStyles.Add(new RowStyle(SizeType.Absolute,1));
@@ -229,32 +234,45 @@ namespace GameBoost {
                 exports.Controls.Add(separator,0,row+1);
                 exports.SetColumnSpan(separator,2);
             }
-            var exportNote=Theme.Label("移动启动器 EXE 后，请重新复制命令或创建快捷方式。",BodySize,false);exportNote.Dock=DockStyle.Fill;exportNote.Margin=Padding.Empty;
+            var exportNote=Theme.Label("移动启动器 EXE 后，请重新复制命令或创建快捷方式。",9.5f,false);exportNote.Dock=DockStyle.Fill;exportNote.Margin=Padding.Empty;
             var integrationLayout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Padding=Padding.Empty,Margin=Padding.Empty};
-            integrationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));integrationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,32));integrationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,24));integrationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,exports.RowStyles.Cast<RowStyle>().Sum(row=>row.Height)));integrationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,28));
-            integrationLayout.Controls.Add(integrationTitle,0,0);integrationLayout.Controls.Add(integrationIntro,0,1);integrationLayout.Controls.Add(exports,0,2);integrationLayout.Controls.Add(exportNote,0,3);integration.Controls.Add(integrationLayout);
+            integrationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));integrationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,34));integrationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,exports.RowStyles.Cast<RowStyle>().Sum(row=>row.Height)));integrationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,22+HomeSpacing/2));integrationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,22));
+            integrationLayout.Controls.Add(integrationTitle,0,0);integrationLayout.Controls.Add(exports,0,1);integrationLayout.Controls.Add(integrationHint,0,2);integrationLayout.Controls.Add(exportNote,0,3);integration.Controls.Add(integrationLayout);
             stack.RowStyles[1].Height=integration.Padding.Vertical+integration.Margin.Vertical+integrationLayout.RowStyles.Cast<RowStyle>().Sum(row=>row.Height);
 
-            var adOptions=new Card { Dock=DockStyle.Fill,Bordered=true,Padding=new Padding(CardInset,6,CardInset,6),Margin=new Padding(0,0,0,SectionGap) };
-            var adLayout=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty };
+            var adOptions=new Card { Dock=DockStyle.Fill,Bordered=true,Padding=new Padding(HomeSpacing),Margin=new Padding(0,0,0,HomeSpacing) };
+            var adLayout=new TableLayoutPanel { Dock=DockStyle.Top,ColumnCount=1,RowCount=5,Margin=Padding.Empty };
             adLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            adLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,25));
-            adLayout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            adLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,26));
+            adLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,22));
+            adLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,HomeSpacing));
+            adLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,26));
+            adLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,22));
             closeLeiGodAds=new CheckBox { Text="自动关闭广告",Checked=settings.CloseLeiGodAds,AutoSize=true,
                 Anchor=AnchorStyles.Left,ForeColor=Theme.Ink,Font=Theme.Font(BodySize),Margin=Padding.Empty };
-            closeLeiGodAds.CheckedChanged+=(s,e)=>SaveAdSetting();
+            closeLeiGodAds.CheckedChanged+=(s,e)=>SavePauseOption(closeLeiGodAds,ref settings.CloseLeiGodAds);
+            minimizeLeiGodAfterPause=new CheckBox { Text="暂停成功后最小化雷神",Checked=settings.MinimizeLeiGodAfterPause,AutoSize=true,
+                Anchor=AnchorStyles.Left,ForeColor=Theme.Ink,Font=Theme.Font(BodySize),Margin=Padding.Empty };
+            minimizeLeiGodAfterPause.CheckedChanged+=(s,e)=>SavePauseOption(minimizeLeiGodAfterPause,ref settings.MinimizeLeiGodAfterPause);
             var adHelp=Theme.Label("雷神开屏广告可能挡住「暂停时长」按钮。勾选后，启动器会尝试自动关闭广告。",BodySize,false);
-            adHelp.Dock=DockStyle.Fill;
-            adHelp.Margin=new Padding(17,0,0,0);
+            var minimizeHelp=Theme.Label("游戏退出后，确认计时已暂停才收起雷神。暂停失败时，保留窗口供手动操作。",BodySize,false);
+            foreach(var help in new[]{adHelp,minimizeHelp}) {
+                help.Dock=DockStyle.Fill;
+                help.Margin=new Padding(17,0,0,0);
+            }
             adLayout.Controls.Add(closeLeiGodAds,0,0);
             adLayout.Controls.Add(adHelp,0,1);
+            adLayout.Controls.Add(minimizeLeiGodAfterPause,0,3);
+            adLayout.Controls.Add(minimizeHelp,0,4);
+            adLayout.Height=(int)adLayout.RowStyles.Cast<RowStyle>().Sum(row=>row.Height);
             adOptions.Controls.Add(adLayout);
-            var status=new Card { Dock=DockStyle.Fill,Bordered=true,Margin=Padding.Empty,Padding=new Padding(CardInset,8,CardInset,8) };
-            statusTitle=Theme.Label("准备就绪",SectionSize,true); statusTitle.Dock=DockStyle.Top; statusTitle.Height=44;
+            stack.RowStyles[2].Height=adOptions.Padding.Vertical+adOptions.Margin.Vertical+adLayout.Height;
+            var status=new Card { Dock=DockStyle.Fill,Bordered=true,Margin=new Padding(0,0,0,HomeSpacing),Padding=new Padding(HomeSpacing) };
+            statusTitle=Theme.Label("准备就绪",SectionSize,true); statusTitle.Dock=DockStyle.Top; statusTitle.Height=44; statusTitle.TextAlign=ContentAlignment.TopLeft;
             log=new RichTextBox { Dock=DockStyle.Fill,BorderStyle=BorderStyle.None,BackColor=Theme.Surface,ForeColor=Theme.Muted,ReadOnly=true,Font=Theme.Font(BodySize),DetectUrls=false,WordWrap=true };
             status.Controls.Add(log); status.Controls.Add(statusTitle);
-            stack.Controls.Add(summary,0,0); stack.Controls.Add(integration,0,1); stack.Controls.Add(adOptions,0,2); stack.Controls.Add(status,0,3);
-            content.Controls.Add(stack); content.Controls.Add(header); Controls.Add(content); Controls.Add(sidebar);
+            stack.Controls.Add(status,0,0); stack.Controls.Add(integration,0,1); stack.Controls.Add(adOptions,0,2); stack.Controls.Add(summary,0,3);
+            content.Controls.Add(stack); Controls.Add(content); Controls.Add(sidebar);
             Shown+=async(s,e)=>{
                 Initialize();
                 if(checkOnOpen && await CheckForUpdates(this,null))Close();
@@ -308,14 +326,14 @@ namespace GameBoost {
                 if(manual&&!trigger.IsDisposed) {trigger.Text="检查更新";trigger.Enabled=true;}
             }
         }
-        void SaveAdSetting() {
-            if(closeLeiGodAds.Checked==settings.CloseLeiGodAds)return;
-            bool previous=settings.CloseLeiGodAds;
-            settings.CloseLeiGodAds=closeLeiGodAds.Checked;
+        void SavePauseOption(CheckBox option,ref bool setting) {
+            if(option.Checked==setting)return;
+            bool previous=setting;
+            setting=option.Checked;
             try { store.Save(settings); }
             catch(Exception e) {
-                settings.CloseLeiGodAds=previous;
-                closeLeiGodAds.Checked=previous;
+                setting=previous;
+                option.Checked=previous;
                 Theme.Error(this,e);
             }
         }
@@ -330,8 +348,8 @@ namespace GameBoost {
         }
         void UpdateClient() {
             bool found=File.Exists(settings.ClientPath);
-            clientState.Text=found?"● 雷神已识别":"○ 未找到雷神，请打开「设置」选择程序";
-            clientState.ForeColor=found?Theme.Success:Theme.Muted;
+            clientState.Text=found?"加速器已识别":"未识别到加速器";
+            clientState.ForeColor=found?Theme.Success:Theme.RailMuted;
         }
         void AddLog(string text) { AddLog(text,true); }
         void AddLog(string text,bool persist) { if(IsDisposed) return; log.AppendText(DateTime.Now.ToString("HH:mm:ss")+"   "+text+Environment.NewLine); log.SelectionStart=log.TextLength; log.ScrollToCaret(); if(persist) RunLog.Write(text); }
@@ -340,8 +358,8 @@ namespace GameBoost {
             var p=Selected; bool selected=p!=null;
             foreach(var button in new[]{only,edit,remove})button.Visible=selected;
             start.Text=selected?(p.TargetType=="None"?"开始加速":"加速并启动"):"添加第一款游戏";
-            start.Enabled=!busy; foreach(var b in new[]{only,edit,remove,steam,sunshine,shortcut}) b.Enabled=selected&&!busy;
-            stop.Enabled=!busy; closeLeiGodAds.Enabled=!busy;
+            start.Enabled=!busy; foreach(var b in new[]{only,edit,remove,steam,shortcut}) b.Enabled=selected&&!busy;
+            stop.Enabled=!busy; closeLeiGodAds.Enabled=minimizeLeiGodAfterPause.Enabled=!busy;
             add.Enabled=!busy; settingsButton.Enabled=!busy; profiles.Enabled=!busy;
         }
         async Task OpenEditor(LaunchProfile profile) {
@@ -353,10 +371,36 @@ namespace GameBoost {
             catch(Exception e) { if(!IsDisposed)Theme.Error(this,e);return; }
             finally { openingEditor=false; }
             if(IsDisposed||Disposing)return;
-            using(var dialog=new GameEditor(catalog,profile)) if(dialog.ShowDialog(this)==DialogResult.OK) {
+            using(var dialog=new GameEditor(catalog,profile,settings,AddLocalGames)) if(dialog.ShowDialog(this)==DialogResult.OK) {
                 try { var result=dialog.Result; int at=settings.Profiles.FindIndex(p=>p.Id==result.Id); if(at<0) settings.Profiles.Add(result); else settings.Profiles[at]=result; store.Save(settings); RefreshProfiles(result.Id); AddLog("已保存："+result.Name); }
                 catch(Exception e) { Theme.Error(this,e); }
             }
+        }
+        bool AddLocalGames(LocalGameScanPanel scanner) {
+            var previousPaths=settings.LibraryPaths;
+            var previousProfiles=settings.Profiles;
+            var profiles=previousProfiles.ToList();
+            foreach(var game in scanner.SelectedGames) {
+                if(!GameLibrary.AlreadyAdded(game,profiles))
+                    profiles.Add(GameLibrary.Profile(game));
+            }
+            settings.LibraryPaths=scanner.LibraryPaths;
+            settings.Profiles=profiles;
+            try { store.Save(settings); }
+            catch(Exception e) {
+                settings.LibraryPaths=previousPaths;
+                settings.Profiles=previousProfiles;
+                Theme.Error(scanner.FindForm(),e);
+                return false;
+            }
+            int added=profiles.Count-previousProfiles.Count;
+            if(added==0) {
+                AddLog("游戏库目录已保存。");
+                return true;
+            }
+            RefreshProfiles(Selected==null?null:Selected.Id);
+            AddLog("已从扫描结果添加 "+added+" 款游戏。");
+            return true;
         }
         void RemoveSelected() {
             var p=Selected; if(p==null) return;
@@ -372,11 +416,8 @@ namespace GameBoost {
                 finally { settingsOpen=false; }
                 if(dialog.UpdateStaged) {Close();return;}
                 if(result!=DialogResult.OK)return;
-                string selectedId=Selected==null?null:Selected.Id;
                 settings.ClientPath=dialog.ClientPath; settings.TimeoutSeconds=dialog.Timeout;
-                settings.LibraryPaths=dialog.LibraryPaths;int added=0;
-                foreach(var game in dialog.SelectedGames)if(!settings.Profiles.Any(p=>p.GameId==game.GameId || (game.SteamAppId!=""&&p.SteamAppId==game.SteamAppId))) {settings.Profiles.Add(GameLibrary.Profile(game));added++;}
-                try { store.Save(settings);RefreshProfiles(selectedId);UpdateClient();AddLog("设置已保存"+(added>0?"，从扫描结果添加 "+added+" 款游戏。":"。")); } catch(Exception e) { Theme.Error(this,e); }
+                try { store.Save(settings);UpdateClient();AddLog("设置已保存。"); } catch(Exception e) { Theme.Error(this,e); }
             }
         }
         bool RunSetup() {
@@ -385,7 +426,7 @@ namespace GameBoost {
                 string previousClient=settings.ClientPath;var previousLibraries=settings.LibraryPaths;var previousProfiles=settings.Profiles;
                 settings.ClientPath=dialog.ClientPath;settings.LibraryPaths=dialog.LibraryPaths;settings.SetupCompleted=true;
                 settings.Profiles=settings.Profiles.ToList();
-                foreach(var game in dialog.SelectedGames)if(!settings.Profiles.Any(p=>p.GameId==game.GameId||(game.SteamAppId!=""&&p.SteamAppId==game.SteamAppId)))settings.Profiles.Add(GameLibrary.Profile(game));
+                foreach(var profile in dialog.SelectedProfiles)if(!settings.Profiles.Any(p=>p.GameId==profile.GameId||(profile.SteamAppId!=""&&p.SteamAppId==profile.SteamAppId)))settings.Profiles.Add(profile);
                 try {store.Save(settings);return true;}
                 catch(Exception e){settings.ClientPath=previousClient;settings.LibraryPaths=previousLibraries;settings.Profiles=previousProfiles;settings.SetupCompleted=false;Theme.Error(this,e);return false;}
             }
@@ -396,7 +437,9 @@ namespace GameBoost {
             try {
                 AddLog("手动停止加速：通过图像识别点击雷神顶部“暂停时长”。");
                 IProgress<string> progress=new Progress<string>(text=>{statusTitle.Text=text;AddLog(text);});
-                string result=await VisualTimePause.RunAsync(settings.ClientPath,progress.Report,running.Token,settings.CloseLeiGodAds);
+                string result=await AutoPausePrompt.ShowAsync(this,
+                    token=>VisualTimePause.RunManual(settings.ClientPath,progress.Report,token,settings.CloseLeiGodAds),
+                    progress.Report,running.Token);
                 statusTitle.Text=result;AddLog(result);
             } catch(OperationCanceledException) {statusTitle.Text="手动停止已取消";AddLog("图像暂停已取消，结果未确认。");}
             catch(Exception) {
@@ -416,8 +459,9 @@ namespace GameBoost {
                 var progress=new Progress<string>(text=>{statusTitle.Text=text;AddLog(text);});
                 await new LeigodProvider().AccelerateAsync(p.GameId,settings.ClientPath,settings.TimeoutSeconds,progress,running.Token,settings.CloseLeiGodAds);
                 running.Token.ThrowIfCancellationRequested();
-                GameExitSupervisor.Start(p);
-                if(p.PauseTimeOnExit && GameExitSupervisor.Names(p).Length>0) AddLog("游戏退出 5 秒后将自动识别并点击雷神的“暂停时长”。");
+                bool watchReady=await GameExitSupervisor.PrepareAsync(this,p,running.Token);
+                running.Token.ThrowIfCancellationRequested();
+                if(watchReady) AddLog("退出监控已就绪，游戏退出约 "+GameExitSupervisor.ExitConfirmationSeconds+" 秒后将尝试暂停雷神时长。");
                 if(launch && p.TargetType!="None") {
                     GameLaunch.StartProfile(p); AddLog("游戏启动请求已发送，尚未确认游戏进程。");
                     statusTitle.Text="启动请求已发送，等待游戏进程";
@@ -428,12 +472,7 @@ namespace GameBoost {
         }
         void CopySteam() {
             if(Selected==null) return;
-            try { Clipboard.SetText(LaunchCommands.SteamOption(Program.Executable,Selected.Id)); AddLog("Steam 启动项已复制。粘贴到此游戏的「属性 → 通用 → 启动选项」，保留 %command%。"); }
-            catch(Exception e) { Theme.Error(this,e); }
-        }
-        void CopySunshine() {
-            if(Selected==null) return;
-            try { Clipboard.SetText(LaunchCommands.Accelerate(Program.Executable,Selected.Id)); AddLog("Sunshine 命令已复制。粘贴到此游戏的「启动前命令」；主启动命令仍使用原来的游戏入口。"); }
+            try { Clipboard.SetText(LaunchCommands.SteamOption(Program.Executable,Selected.Id)); AddLog("Steam 启动项已复制。粘贴到此游戏的「属性 → 通用 → 启动选项」。"); }
             catch(Exception e) { Theme.Error(this,e); }
         }
         void CreateShortcut() {
@@ -451,7 +490,8 @@ namespace GameBoost {
         readonly ComboBox target; readonly Label count,feedback; readonly Panel steamRow,exeRow,argsRow,workRow;
         bool loading=true; string previousTitle=""; readonly System.Windows.Forms.Timer debounce=new System.Windows.Forms.Timer { Interval=220 };
         public LaunchProfile Result;
-        public GameEditor(List<GameRecord> catalog,LaunchProfile profile) {
+        public GameEditor(List<GameRecord> catalog,LaunchProfile profile):this(catalog,profile,null,null) {}
+        internal GameEditor(List<GameRecord> catalog,LaunchProfile profile,LauncherSettings settings,Func<LocalGameScanPanel,bool> saveLocalGames) {
             SuspendLayout();
             this.catalog=new List<GameRecord>(catalog); original=profile==null?new LaunchProfile():Json.New().Deserialize<LaunchProfile>(Json.New().Serialize(profile));
             if(profile!=null && !this.catalog.Any(g=>g.Id==profile.GameId)) this.catalog.Add(new GameRecord{Id=profile.GameId,Title=profile.GameTitle==""?profile.Name:profile.GameTitle,English=profile.English,SteamAppId=profile.SteamAppId,ProcessName=profile.ProcessName});
@@ -461,10 +501,10 @@ namespace GameBoost {
             var cancel=Theme.Button("取消",false);cancel.Width=88;cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
             feedback=Theme.Label("可用中文、英文名或拼音找游戏。",10,false);
             feedback.Dock=DockStyle.Fill;feedback.AccessibleName="配置提示";
-            footer.Controls.Add(feedback);footer.Controls.Add(Theme.ButtonGroup(DockStyle.Right,cancel,save));
+            footer.Controls.Add(feedback);
             var left=new Panel { Dock=DockStyle.Left,Width=344,Padding=new Padding(24,24,24,16),BackColor=Theme.Rail };
             var leftTitle=Theme.Label("选择游戏",18,true); leftTitle.Dock=DockStyle.Top; leftTitle.Height=44;
-            search=new TextBox { BackColor=Theme.Surface,ForeColor=Theme.Ink,Dock=DockStyle.Top,Font=Theme.Font(11),AccessibleName="搜索雷神游戏" };
+            search=new TextBox { BackColor=Theme.Surface,ForeColor=Theme.Ink,Dock=DockStyle.Top,Font=Theme.Font(11),AccessibleName="从加速器搜索" };
             var top=new Panel { Dock=DockStyle.Top,Height=88 }; top.Controls.Add(search); top.Controls.Add(leftTitle);
             count=Theme.Label("",10,false); count.Dock=DockStyle.Bottom; count.Height=30;
             games.Dock=DockStyle.Fill; games.SelectedIndexChanged+=(s,e)=>{if(!loading) ApplyGame(games.SelectedItem as GameRecord,true);};
@@ -492,7 +532,7 @@ namespace GameBoost {
             working=new TextBox(); workRow=Field("工作目录（可留空）",working); fields.Controls.Add(workRow);
             var pauseRow=new Panel { Width=414,Height=62,Margin=new Padding(0,5,0,2) };
             pauseOnExit=new CheckBox { ForeColor=Theme.Ink, Text="游戏退出后暂停雷神总时长",Checked=original.PauseTimeOnExit,Font=Theme.Font(9.5f),AutoSize=true,Location=new Point(0,4) }; pauseRow.Controls.Add(pauseOnExit);
-            var pauseNote=Theme.Label("退出游戏 5 秒后尝试暂停计时。",10,false);pauseNote.SetBounds(0,32,400,25);pauseRow.Controls.Add(pauseNote);fields.Controls.Add(pauseRow);
+            var pauseNote=Theme.Label("退出游戏约 "+GameExitSupervisor.ExitConfirmationSeconds+" 秒后尝试暂停计时。",10,false);pauseNote.SetBounds(0,32,400,25);pauseRow.Controls.Add(pauseNote);fields.Controls.Add(pauseRow);
             processNames=new TextBox();fields.Controls.Add(Field("游戏进程（用于退出检测）",processNames));processNames.Text=original.ProcessName;
             bool sizingFields=false;
             Action sizeFields=()=>{
@@ -514,7 +554,38 @@ namespace GameBoost {
             fields.SizeChanged+=(s,e)=>sizeFields();
             Shown+=(s,e)=>sizeFields();
             target.SelectedIndexChanged+=(s,e)=>UpdateTargetFields();
-            right.Controls.Add(fields); right.Controls.Add(intro); Controls.Add(right); Controls.Add(left); Controls.Add(footer);
+            right.Controls.Add(fields); right.Controls.Add(intro);
+            var searchPage=new Panel { Dock=DockStyle.Fill };
+            searchPage.Controls.Add(right);searchPage.Controls.Add(left);
+            var pages=new Panel { Dock=DockStyle.Fill };
+            pages.Controls.Add(searchPage);
+            Controls.Add(pages);
+            if(profile==null&&saveLocalGames!=null) {
+                var localSave=Theme.Button("保存目录",true);localSave.Width=164;localSave.Visible=false;
+                var scanner=new LocalGameScanPanel(settings,this.catalog,localSave) { Visible=false };
+                pages.Controls.Add(scanner);
+                localSave.Click+=(s,e)=>{if(saveLocalGames(scanner))Close();};
+                footer.Controls.Add(Theme.ButtonGroup(DockStyle.Right,cancel,save,localSave));
+
+                var tabs=new TableLayoutPanel { Name="addGameTabs",Dock=DockStyle.Top,Height=60,ColumnCount=2,RowCount=1,
+                    Padding=new Padding(24,10,24,8),BackColor=Theme.Rail };
+                tabs.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
+                tabs.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
+                tabs.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+                var searchTab=AddGameTab("从加速器搜索",new Padding(0,0,4,0));
+                var localTab=AddGameTab("扫描本地游戏",new Padding(4,0,0,0));
+                tabs.Controls.Add(searchTab,0,0);
+                tabs.Controls.Add(localTab,1,0);
+                searchTab.Checked=true;
+                localTab.CheckedChanged+=(s,e)=>{
+                    bool local=localTab.Checked;
+                    searchPage.Visible=feedback.Visible=save.Visible=!local;
+                    scanner.Visible=localSave.Visible=local;
+                    AcceptButton=local?localSave:save;
+                };
+                Controls.Add(tabs);
+            } else footer.Controls.Add(Theme.ButtonGroup(DockStyle.Right,cancel,save));
+            Controls.Add(footer);
             name.Text=original.Name; steamId.Text=original.SteamAppId; executable.Text=original.Executable; arguments.Text=original.Arguments; working.Text=original.WorkingDirectory; target.SelectedIndex=original.TargetType=="Exe"?1:original.TargetType=="None"?2:0;
             search.TextChanged+=(s,e)=>{debounce.Stop();debounce.Start();}; debounce.Tick+=(s,e)=>{debounce.Stop();FilterGames();}; FormClosed+=(s,e)=>debounce.Dispose();
             FilterGames();
@@ -522,6 +593,15 @@ namespace GameBoost {
             else { loading=false; if(games.Items.Count>0) {games.SelectedIndex=0;ApplyGame(games.SelectedItem as GameRecord,true);} }
             UpdateTargetFields();
             AutoScaleDimensions=new SizeF(96,96); AutoScaleMode=AutoScaleMode.Dpi; ResumeLayout(true);
+        }
+        static RadioButton AddGameTab(string text,Padding margin) {
+            var tab=new RadioButton { Text=text,Appearance=Appearance.Button,TextAlign=ContentAlignment.MiddleCenter,
+                Dock=DockStyle.Fill,Margin=margin,FlatStyle=FlatStyle.Flat,UseVisualStyleBackColor=false,
+                BackColor=Theme.Rail,ForeColor=Theme.RailMuted,Cursor=Cursors.Hand };
+            tab.FlatAppearance.BorderColor=Theme.Divider;
+            tab.FlatAppearance.CheckedBackColor=tab.FlatAppearance.MouseOverBackColor=Theme.Soft;
+            tab.CheckedChanged+=(s,e)=>tab.ForeColor=tab.Checked?Theme.Accent:Theme.RailMuted;
+            return tab;
         }
         Panel Field(string text,Control field) {
             var panel=new Panel { Width=414,Height=73,Margin=new Padding(0,0,0,2) };
@@ -544,7 +624,7 @@ namespace GameBoost {
                 : catalog.Where(g=>(g.Title+" "+g.English+" "+g.Alias).IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0).ToList();
             var current=games.SelectedItem as GameRecord; bool wasLoading=loading; loading=true;
             games.BeginUpdate(); games.Items.Clear(); foreach(var g in showHot?matches:matches.Take(200)) games.Items.Add(g); games.EndUpdate();
-            count.Text=showHot ? "雷神热门游戏 · "+matches.Count+" 款" : "找到 "+matches.Count+" 款"+(matches.Count>200?" · 显示前 200 款，请继续输入":"");
+            count.Text=showHot ? "热门游戏 · "+matches.Count+" 款" : "找到 "+matches.Count+" 款"+(matches.Count>200?" · 显示前 200 款，请继续输入":"");
             if(games.Items.Count>0) { int index=current==null?-1:games.Items.Cast<GameRecord>().ToList().FindIndex(g=>g.Id==current.Id); games.SelectedIndex=index<0?0:index; }
             loading=wasLoading;
             var selected=games.SelectedItem as GameRecord;

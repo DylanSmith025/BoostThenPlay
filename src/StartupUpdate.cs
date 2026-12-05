@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -14,7 +15,8 @@ using System.Threading;
 namespace GameBoost {
     internal static class StartupUpdate {
         const string Repository="DylanSmith025/BoostThenPlay";
-        const string AssetName="GameBoostLauncher.exe";
+        const string LegacyAssetName="GameBoostLauncher.exe", ExecutableName="BoostThenPlay.exe";
+        const int MaxUpdateBytes=16*1024*1024;
         const string StageMarker=".updating-";
         const string SignatureLabel="GameBoostUpdate";
         internal const string ApplyArgument="--apply-update";
@@ -24,11 +26,11 @@ namespace GameBoost {
         internal static string VersionLabel { get { return "v"+CurrentVersion.ToString(CurrentVersion.Revision>0?4:3); } }
 
         internal sealed class Release {
-            internal readonly string Tag,Notes;
+            internal readonly string Tag,Notes,AssetName;
             internal readonly Version Version;
             internal readonly byte[] Signature;
-            internal Release(string tag,Version version,string notes,byte[] signature) {
-                Tag=tag; Version=version; Notes=notes; Signature=signature;
+            internal Release(string tag,Version version,string notes,byte[] signature,string assetName) {
+                Tag=tag; Version=version; Notes=notes; Signature=signature; AssetName=assetName;
             }
         }
 
@@ -76,13 +78,40 @@ namespace GameBoost {
             var signature=Regex.Match(body,@"(?m)^"+SignatureLabel+@": ([A-Za-z0-9+/=]{512})\r?$");
             string notes=Regex.Replace(body,@"<!--.*?-->",String.Empty,RegexOptions.Singleline);
             notes=Regex.Replace(notes,@"(?m)^"+SignatureLabel+@":[^\r\n]*\r?\n?",String.Empty).Trim();
-            return new Release(tag,version,notes,signature.Success?Convert.FromBase64String(signature.Groups[1].Value):null);
+            string zipName="BoostThenPlay-"+tag+".zip";
+            string assetName=Json.Array(Json.Get(release,"assets")).Any(asset=>Json.Text(Json.Obj(asset),"name")==zipName)?zipName:LegacyAssetName;
+            return new Release(tag,version,notes,signature.Success?Convert.FromBase64String(signature.Groups[1].Value):null,assetName);
+        }
+
+        internal static byte[] ReadExecutable(byte[] package,string assetName) {
+            if(assetName==LegacyAssetName)return package;
+            using(var input=new MemoryStream(package,false))
+            using(var archive=new ZipArchive(input,ZipArchiveMode.Read)) {
+                if(archive.Entries.Count!=1 || archive.Entries[0].FullName!=ExecutableName)
+                    throw new InvalidDataException("更新 ZIP 中应只有 BoostThenPlay.exe。");
+                var entry=archive.Entries[0];
+                if(entry.Length<=0 || entry.Length>MaxUpdateBytes)
+                    throw new InvalidDataException("更新 ZIP 中的程序大小无效。");
+                using(var stream=entry.Open())
+                using(var executable=new MemoryStream((int)entry.Length)) {
+                    var buffer=new byte[8192];
+                    int read;
+                    while((read=stream.Read(buffer,0,buffer.Length))>0) {
+                        if(executable.Length+read>entry.Length)
+                            throw new InvalidDataException("更新 ZIP 中的程序大小不一致。");
+                        executable.Write(buffer,0,read);
+                    }
+                    if(executable.Length!=entry.Length)
+                        throw new InvalidDataException("更新 ZIP 中的程序大小不一致。");
+                    return executable.ToArray();
+                }
+            }
         }
 
         static HttpClient CreateClient() {
             ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
             var client=new HttpClient(new HttpClientHandler { AllowAutoRedirect=false });
-            client.MaxResponseContentBufferSize=16*1024*1024;
+            client.MaxResponseContentBufferSize=MaxUpdateBytes;
             client.DefaultRequestHeaders.UserAgent.ParseAdd("BoostThenPlay/"+CurrentVersion);
             return client;
         }
@@ -102,8 +131,8 @@ namespace GameBoost {
             try {
                 using(var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30)))
                 using(var client=CreateClient()) {
-                    var asset=new Uri("https://github.com/"+Repository+"/releases/download/"+release.Tag+"/"+AssetName);
-                    var payload=Download(client,asset,timeout.Token);
+                    var asset=new Uri("https://github.com/"+Repository+"/releases/download/"+release.Tag+"/"+release.AssetName);
+                    var payload=ReadExecutable(Download(client,asset,timeout.Token),release.AssetName);
                     if(!Verify(payload,release.Signature,PublicKey))
                         throw new InvalidDataException("新版签名验证失败。");
                     staged=executable+StageMarker+Guid.NewGuid().ToString("N")+".exe";
@@ -135,7 +164,7 @@ namespace GameBoost {
         }
 
         internal static int Apply(string staged,string parentArgument) {
-            var name=Regex.Match(staged,@"^(?<target>.+\.exe)"+Regex.Escape(StageMarker)+@"[0-9a-f]{32}\.exe$",RegexOptions.IgnoreCase);
+            var name=Regex.Match(staged,@"^(?<target>.+\.exe)"+Regex.Escape(StageMarker)+@"(?<stageId>[0-9a-f]{32})\.exe$",RegexOptions.IgnoreCase);
             int pid;
             if(!name.Success || !Int32.TryParse(parentArgument,out pid)||pid<=0)return 1;
             string target=name.Groups["target"].Value;
@@ -157,14 +186,15 @@ namespace GameBoost {
             FileStream updateLock=null;
             try {
                 updateLock=AcquireLock(target);
+                string stageId=name.Groups["stageId"].Value;
                 if(AssemblyName.GetAssemblyName(target).Version>=CurrentVersion) {
-                    Restart(target);
+                    Restart(target,stageId);
                     return 0;
                 }
                 File.Copy(staged,pending);
                 File.Replace(pending,target,backup);
                 replaced=true;
-                Restart(target);
+                Restart(target,stageId);
                 RunLog.Write("自动更新完成："+CurrentVersion+"。");
                 TryDelete(backup);
                 return 0;
@@ -195,9 +225,23 @@ namespace GameBoost {
             }
         }
 
-        static void Restart(string target) {
-            using(var process=Start(target,RestartArgument))
+        static void Restart(string target,string stageId=null) {
+            var arguments=stageId==null?new[]{RestartArgument}:new[]{RestartArgument,stageId};
+            using(var process=Start(target,arguments))
                 if(process==null)throw new InvalidOperationException("未能重启启动器。");
+        }
+
+        internal static void CleanupOnStartup(string executable,string stageId) {
+            Guid id;
+            if(Guid.TryParseExact(stageId,"N",out id)) {
+                string stage=executable+StageMarker+id.ToString("N")+".exe";
+                // The update worker is still running from this file when it starts its replacement.
+                for(int attempt=0;attempt<20;attempt++) {
+                    if(TryDelete(stage))break;
+                    Thread.Sleep(150);
+                }
+            }
+            RemoveOldStages(executable);
         }
 
         static void RemoveOldStages(string executable) {
@@ -211,10 +255,11 @@ namespace GameBoost {
             } catch(IOException) {} catch(UnauthorizedAccessException) {}
         }
 
-        static void TryDelete(string file) {
-            if(file==null)return;
-            try { File.Delete(file); }
-            catch(IOException) {} catch(UnauthorizedAccessException) {}
+        static bool TryDelete(string file) {
+            if(file==null)return false;
+            try { File.Delete(file);return true; }
+            catch(IOException) { return false; }
+            catch(UnauthorizedAccessException) { return false; }
         }
     }
 }

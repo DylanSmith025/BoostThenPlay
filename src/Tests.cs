@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
 using System.Security.Cryptography;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 
@@ -12,6 +13,13 @@ namespace GameBoost {
     public static class Tests {
         static int count;
         static void Check(bool ok, string label) { if (!ok) throw new Exception(label); Console.WriteLine("PASS " + label); count++; }
+        static byte[] UpdateZip(byte[] payload,params string[] names) {
+            using(var output=new MemoryStream()) {
+                using(var zip=new System.IO.Compression.ZipArchive(output,System.IO.Compression.ZipArchiveMode.Create,true))
+                    foreach(string name in names)using(var entry=zip.CreateEntry(name).Open())entry.Write(payload,0,payload.Length);
+                return output.ToArray();
+            }
+        }
         static string Event(int method, int notify, int game, string extra) {
             return "[socket]: receive {\"code\":200,\"method\":"+method+",\"notify\":"+notify+",\"data\":{\"game_id\":"+game+extra+"}}";
         }
@@ -30,6 +38,19 @@ namespace GameBoost {
                 }
                 var adType=typeof(Tests).Assembly.GetType("GameBoost.Visual.LeiGodAd");
                 Check(adType!=null,"ad close recognition is available");
+                var activationOwner=typeof(ProgressWindow).GetMethod("AdActivationOwner",BindingFlags.Static|BindingFlags.NonPublic);
+                var mayHandoff=typeof(Visual.Desktop).GetMethod("CanHandOffForeground",BindingFlags.Static|BindingFlags.NonPublic);
+                var progressWindow=new IntPtr(41);
+                var otherWindow=new IntPtr(42);
+                Check(activationOwner!=null && mayHandoff!=null &&
+                    (IntPtr)activationOwner.Invoke(null,new object[]{"--launch",true,progressWindow})==progressWindow &&
+                    (IntPtr)activationOwner.Invoke(null,new object[]{"--launch",false,progressWindow})==IntPtr.Zero &&
+                    (IntPtr)activationOwner.Invoke(null,new object[]{"--steam",true,progressWindow})==IntPtr.Zero &&
+                    (IntPtr)activationOwner.Invoke(null,new object[]{"--accelerate",true,progressWindow})==IntPtr.Zero &&
+                    (bool)mayHandoff.Invoke(null,new object[]{progressWindow,progressWindow}) &&
+                    !(bool)mayHandoff.Invoke(null,new object[]{otherWindow,progressWindow}) &&
+                    !(bool)mayHandoff.Invoke(null,new object[]{IntPtr.Zero,IntPtr.Zero}),
+                    "shortcut ad dismissal can hand off only its own foreground window");
                 var findAd=adType.GetMethod("FindClose",BindingFlags.Static|BindingFlags.NonPublic);
                 using(var stream=typeof(Tests).Assembly.GetManifestResourceStream("ad-close.png"))
                 using(var icon=new System.Drawing.Bitmap(stream))
@@ -43,20 +64,75 @@ namespace GameBoost {
                         graphics.DrawEllipse(pen,225,140,36,36);
                         graphics.DrawLine(pen,243,150,243,166);graphics.DrawLine(pen,235,158,251,158);
                     }
-                    Check(((System.Drawing.Rectangle)findAd.Invoke(null,new object[]{frame})).IsEmpty,"window close and circled plus are ignored");
+                    Check(((System.Drawing.Rectangle)findAd.Invoke(null,new object[]{frame,96})).IsEmpty,"window close and circled plus are ignored");
                     graphics.DrawImage(icon,original);
-                    Check(original.Contains(((System.Drawing.Rectangle)findAd.Invoke(null,new object[]{frame})).Location) &&
-                        !((System.Drawing.Rectangle)findAd.Invoke(null,new object[]{frame})).IsEmpty,"recognizes the popup close sample");
+                    Check(original.Contains(((System.Drawing.Rectangle)findAd.Invoke(null,new object[]{frame,96})).Location) &&
+                        !((System.Drawing.Rectangle)findAd.Invoke(null,new object[]{frame,96})).IsEmpty,"recognizes the popup close sample");
                     graphics.DrawImage(icon,moved);
-                    Check(((System.Drawing.Rectangle)findAd.Invoke(null,new object[]{frame})).IsEmpty,"ambiguous popup close matches are ignored");
+                    Check(((System.Drawing.Rectangle)findAd.Invoke(null,new object[]{frame,96})).IsEmpty,"ambiguous popup close matches are ignored");
                     graphics.FillRectangle(System.Drawing.Brushes.Black,original);
-                    var matched=(System.Drawing.Rectangle)findAd.Invoke(null,new object[]{frame});
+                    var matched=(System.Drawing.Rectangle)findAd.Invoke(null,new object[]{frame,96});
                     Check(!matched.IsEmpty && moved.Contains(matched.Location),"recognizes a moved and scaled popup close icon");
+                    var resized=new System.Drawing.Rectangle(382,226,67,65);
+                    var insideScaledTitle=new System.Drawing.Rectangle(485,66,67,65);
+                    graphics.Clear(System.Drawing.Color.FromArgb(35,28,32));
+                    graphics.DrawImage(icon,resized);
+                    graphics.DrawImage(icon,insideScaledTitle);
+                    Check(resized.Contains(((System.Drawing.Rectangle)findAd.Invoke(null,new object[]{frame,168})).Location),
+                        "175 percent ad recognition excludes the scaled title area and locates the popup close button");
+                    graphics.FillRectangle(System.Drawing.Brushes.Black,resized);
+                    Check(((System.Drawing.Rectangle)findAd.Invoke(null,new object[]{frame,168})).IsEmpty,
+                        "175 percent title area is never clicked by ad recognition");
                     var screenshot=Environment.GetEnvironmentVariable("BOOST_AD_TEST_SCREENSHOT");
                     if(!String.IsNullOrEmpty(screenshot)) using(var realFrame=new System.Drawing.Bitmap(screenshot)) {
-                        var realMatch=(System.Drawing.Rectangle)findAd.Invoke(null,new object[]{realFrame});
+                        var realMatch=(System.Drawing.Rectangle)findAd.Invoke(null,new object[]{realFrame,96});
                         Check(realMatch.Contains(1083,244),"recognizes the close button in the supplied LeiGod screenshot");
                     }
+                }
+                using(var poster=new System.Drawing.Bitmap(960,600,System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                using(var graphics=System.Drawing.Graphics.FromImage(poster))
+                using(var pen=new System.Drawing.Pen(System.Drawing.Color.Gainsboro,2)) {
+                    var popup=new System.Drawing.Rectangle(240,155,480,290);
+                    var close=new System.Drawing.Point(699,176);
+                    graphics.Clear(System.Drawing.Color.FromArgb(24,22,26));
+                    graphics.FillRectangle(System.Drawing.Brushes.LightPink,popup);
+                    graphics.FillEllipse(System.Drawing.Brushes.DimGray,close.X-11,close.Y-11,22,22);
+                    graphics.DrawEllipse(pen,close.X-11,close.Y-11,22,22);
+                    graphics.DrawLine(pen,close.X-5,close.Y-5,close.X+5,close.Y+5);
+                    graphics.DrawLine(pen,close.X-5,close.Y+5,close.X+5,close.Y-5);
+                    var recognized=Visual.LeiGodAd.FindClose(poster,96);
+                    Check(recognized.Contains(close),"recognizes a modal close icon even when the poster touches its ring");
+                    graphics.FillRectangle(System.Drawing.Brushes.LightPink,0,155,239,290);
+                    Check(Visual.LeiGodAd.FindClose(poster,96).IsEmpty,"bright page content without a centered masked popup cannot trigger ad dismissal");
+                }
+                var anniversaryScreenshot=Environment.GetEnvironmentVariable("BOOST_ANNIVERSARY_AD_TEST_SCREENSHOT");
+                if(!String.IsNullOrEmpty(anniversaryScreenshot)) using(var original=new System.Drawing.Bitmap(anniversaryScreenshot))
+                using(var frame=new System.Drawing.Bitmap(1799,1124,System.Drawing.Imaging.PixelFormat.Format24bppRgb)) {
+                    using(var graphics=System.Drawing.Graphics.FromImage(frame))
+                        graphics.DrawImage(original,new System.Drawing.Rectangle(System.Drawing.Point.Empty,frame.Size),
+                            new System.Drawing.Rectangle(20,18,1799,1124),System.Drawing.GraphicsUnit.Pixel);
+                    var found=Visual.LeiGodAd.FindClose(frame,144);
+                    Check(!found.IsEmpty && Math.Abs(found.Left+found.Width/2-1311)<=3 && Math.Abs(found.Top+found.Height/2-291)<=3,"recognizes the close button in the supplied anniversary advertisement");
+                    using(var scaled=new System.Drawing.Bitmap(2099,1311,System.Drawing.Imaging.PixelFormat.Format24bppRgb)) {
+                        using(var graphics=System.Drawing.Graphics.FromImage(scaled))
+                            graphics.DrawImage(frame,new System.Drawing.Rectangle(System.Drawing.Point.Empty,scaled.Size));
+                        Check(Visual.LeiGodAd.FindClose(scaled,168).Contains(1530,340),
+                            "recognizes the supplied anniversary advertisement at simulated 175 percent");
+                    }
+                }
+                using(var progress=new ProgressWindow(new LauncherSettings(),new LaunchProfile { Name="游戏" },"--launch",null)) {
+                    var dpiScale=new System.Drawing.SizeF(168/progress.CurrentAutoScaleDimensions.Width,168/progress.CurrentAutoScaleDimensions.Height);
+                    progress.Scale(dpiScale);
+                    progress.PerformLayout();
+                    var client=progress.ClientRectangle;
+                    var progressFlags=BindingFlags.Instance|BindingFlags.NonPublic;
+                    var stateLabel=(Label)typeof(ProgressWindow).GetField("state",progressFlags).GetValue(progress);
+                    var cancelButton=(Button)typeof(ProgressWindow).GetField("cancelButton",progressFlags).GetValue(progress);
+                    var cancelBounds=cancelButton.Bounds;
+                    for(Control parent=cancelButton.Parent;parent!=progress;parent=parent.Parent)
+                        cancelBounds.Offset(parent.Location);
+                    Check(client.Width==910 && client.Height==420 && client.Contains(cancelBounds) && stateLabel.Height>0,
+                        "desktop shortcut progress window fits its status and cancel button at 175 percent");
                 }
                 var pauseFailureType=typeof(Tests).Assembly.GetType("GameBoost.PauseFailureDialog");
                 Check(pauseFailureType!=null,"pause failure has a dedicated dialog");
@@ -67,6 +143,17 @@ namespace GameBoost {
                         ((Button)failure.CancelButton).DialogResult==DialogResult.Cancel,
                         "pause failure offers a concise message and an optional LeiGod home action");
                 }
+                using(var watchdog=new Timer { Interval=2000 }) {
+                    bool timedOut=false;
+                    watchdog.Tick+=(sender,e)=>{
+                        timedOut=true;
+                        foreach(var dialog in Application.OpenForms.OfType<PauseFailureDialog>().ToArray())dialog.Close();
+                    };
+                    watchdog.Start();
+                    PauseFailureDialog.ShowFailure(null,"",100);
+                    Check(!timedOut&&!Application.OpenForms.OfType<PauseFailureDialog>().Any(),
+                        "a background pause failure dialog closes without user input");
+                }
                 var update=typeof(Tests).Assembly.GetType("GameBoost.StartupUpdate");
                 Check(update!=null,"startup updater is available");
                 var verify=update.GetMethod("Verify",BindingFlags.Static|BindingFlags.NonPublic);
@@ -75,13 +162,22 @@ namespace GameBoost {
                     var signature=rsa.SignData(payload,CryptoConfig.MapNameToOID("SHA256"));
                     string publicKey=rsa.ToXmlString(false);
                     Check((bool)verify.Invoke(null,new object[]{payload,signature,publicKey}),"updater accepts the signed executable bytes");
+                    var fromZip=StartupUpdate.ReadExecutable(UpdateZip(payload,"BoostThenPlay.exe"),"BoostThenPlay-v0.2.6.zip");
+                    Check(fromZip.SequenceEqual(payload)&&StartupUpdate.Verify(fromZip,signature,publicKey),"ZIP installation verifies the original signed executable bytes");
+                    foreach(var invalid in new[]{new[]{"../BoostThenPlay.exe"},new[]{"BoostThenPlay.exe","GameBoostLauncher.settings.json"},new[]{"BoostThenPlay.exe","BoostThenPlay.exe"}}) {
+                        try { StartupUpdate.ReadExecutable(UpdateZip(payload,invalid),"BoostThenPlay-v0.2.6.zip");throw new Exception("Invalid update ZIP was accepted."); }
+                        catch(InvalidDataException) {}
+                    }
+                    Check(StartupUpdate.ReadExecutable(payload,"GameBoostLauncher.exe").SequenceEqual(payload),"legacy signed EXE updates keep their original payload");
                     payload[0]^=1;
                     Check(!(bool)verify.Invoke(null,new object[]{payload,signature,publicKey}),"updater rejects altered executable bytes");
                 }
                 var version=update.GetMethod("NewerVersion",BindingFlags.Static|BindingFlags.NonPublic);
                 var current=new Version(0,2,1,0);
                 var metadata=new Dictionary<string,object>{{"tag_name","v0.2.2"},{"body","## 更新说明\r\n- 修复暂停\r\n\r\n<!--\r\nGameBoostUpdate: "+new String('A',512)+"\r\n-->"},{"draft",false},{"prerelease",false}};
+                metadata["assets"]=new[]{new Dictionary<string,object>{{"name","GameBoostLauncher.exe"}},new Dictionary<string,object>{{"name","BoostThenPlay-v0.2.2.zip"}}};
                 var available=StartupUpdate.ParseRelease(metadata,current);
+                Check(available.AssetName=="BoostThenPlay-v0.2.2.zip","updater prefers the versioned ZIP when both release formats are available");
                 Check(available!=null && available.Notes=="## 更新说明\r\n- 修复暂停" && available.Signature.Length==384,
                     "the update dialog receives release notes without the signature comment");
                 using(var updateDialog=new UpdateDialog(available)) {
@@ -90,6 +186,8 @@ namespace GameBoost {
                         ((Button)updateDialog.AcceptButton).Enabled && ((Button)updateDialog.CancelButton).DialogResult==DialogResult.Cancel,
                         "the update prompt displays notes and offers install or defer");
                 }
+                metadata["assets"]=new[]{new Dictionary<string,object>{{"name","GameBoostLauncher.exe"}}};
+                Check(StartupUpdate.ParseRelease(metadata,current).AssetName=="GameBoostLauncher.exe","older GitHub releases remain installable");
                 metadata["body"]="";
                 using(var unsignedDialog=new UpdateDialog(StartupUpdate.ParseRelease(metadata,current))) {
                     Check(!((Button)unsignedDialog.AcceptButton).Enabled,"an unsigned release cannot be installed from the dialog");
@@ -113,24 +211,81 @@ namespace GameBoost {
                 var command = String.Join(" ",argv.Select(WinArguments.Quote)); int n; var p=CommandLineToArgvW(command,out n);
                 try { Check(n==argv.Length && argv.Select((x,i)=>x==Marshal.PtrToStringUni(Marshal.ReadIntPtr(p,i*IntPtr.Size))).All(x=>x),"Windows argument round-trip, quotes and spaces"); }
                 finally { LocalFree(p); }
-                int elevationRequests=0;
-                Check(StartupElevation.Check(true,()=>elevationRequests++)==ElevationResult.Continue && elevationRequests==0,"administrator starts directly without another elevation request");
-                Check(StartupElevation.Check(false,()=>elevationRequests++)==ElevationResult.Relaunched && elevationRequests==1,"standard user requests elevation once and stops original startup");
-                Check(StartupElevation.Check(false,()=>elevationRequests++,new[]{"--steam","profile-id","--",@"D:\Game\game.exe"})==ElevationResult.Continue && elevationRequests==1,"Steam wrapper keeps the Steam client's original privilege and environment without relaunching");
-                Check(StartupElevation.Check(false,()=>{throw new System.ComponentModel.Win32Exception(1223);})==ElevationResult.Cancelled,"cancelled administrator consent exits without a second prompt");
-                bool elevationFailure=false;
-                try { StartupElevation.Check(false,()=>{throw new System.ComponentModel.Win32Exception(5);}); }catch(System.ComponentModel.Win32Exception e){elevationFailure=e.NativeErrorCode==5;}
-                Check(elevationFailure,"other elevation failures are not reported as cancellation or success");
-                var elevationArgs=new[]{"--steam","profile-id","--",@"D:\游戏 folder\game.exe","a\"b","",@"ends\"};
-                var elevation=StartupElevation.Request(@"C:\Tool Folder\Launcher.exe",elevationArgs,@"D:\游戏 folder");
-                Check(elevation.UseShellExecute && elevation.Verb=="runas" && elevation.FileName==@"C:\Tool Folder\Launcher.exe" && elevation.WorkingDirectory==@"D:\游戏 folder","elevation requests the same executable and preserves working directory");
-                p=CommandLineToArgvW("launcher.exe "+elevation.Arguments,out n);
-                try { Check(n==elevationArgs.Length+1 && elevationArgs.Select((x,i)=>x==Marshal.PtrToStringUni(Marshal.ReadIntPtr(p,(i+1)*IntPtr.Size))).All(x=>x),"elevation preserves Steam arguments including spaces quotes empty and trailing slash"); }
-                finally { LocalFree(p); }
+                var startupArguments=new[]{new string[0],new[]{"--steam","profile-id","--",@"D:\Game\game.exe"},
+                    new[]{"--launch","profile-id"},new[]{"--accelerate","profile-id"},new[]{"--watch","profile-id"},
+                    new[]{StartupUpdate.ApplyArgument,"1"},new[]{StartupUpdate.RestartArgument},
+                    new[]{StartupUpdate.RestartArgument,Guid.NewGuid().ToString("N")}};
+                foreach(var args in startupArguments) {
+                    var notices=new List<string>();
+                    int result=Program.Run(args,false,true,notices.Add);
+                    Check(result==2 && notices.SequenceEqual(new[]{"1. 右键 BoostThenPlay.exe，选择「属性 → 兼容性」。\n2. 勾选「以管理员身份运行此程序」，点击「确定」。\n3. 再重新打开应用。"}),
+                        (args.FirstOrDefault()??"direct startup")+" shows one notice and exits without administrator rights");
+                }
+                foreach(var args in new[]{startupArguments[0],startupArguments[1],startupArguments[2],startupArguments[6]}) {
+                    var notices=new List<string>();
+                    Check(Program.Run(args,true,false,notices.Add)==2&&notices.Count==1,
+                        (args.FirstOrDefault()??"direct startup")+" rejects administrator rights without a saved compatibility setting");
+                }
+                Check(new[]{startupArguments[3],startupArguments[4],startupArguments[5]}.All(args=>!Program.RequiresCompatibilitySetting(args)),
+                    "automation, exit monitor, and staged update still accept inherited administrator rights");
+                Check(!Program.RequiresCompatibilitySetting(new[]{"--watch","profile-id","1",Guid.NewGuid().ToString("N")}),
+                    "a watcher request with a readiness signal accepts inherited administrator rights");
+                using(var ready=new System.Threading.ManualResetEvent(false))
+                using(var cancelWatch=new System.Threading.CancellationTokenSource()) {
+                    var signal=Task.Run(()=>{System.Threading.Thread.Sleep(25);ready.Set();});
+                    Check(GameExitSupervisor.WaitForReady(ready,()=>false,cancelWatch.Token,2000),
+                        "a running watcher must signal before its startup is confirmed");
+                    signal.GetAwaiter().GetResult();
+                    Check(!GameExitSupervisor.WaitForReady(ready,()=>true,cancelWatch.Token,100)&&
+                        ready.Reset()&&!GameExitSupervisor.WaitForReady(ready,()=>false,cancelWatch.Token,75),
+                        "an exited watcher or one that never replies is unavailable");
+                    cancelWatch.Cancel();
+                    try {
+                        GameExitSupervisor.WaitForReady(ready,()=>false,cancelWatch.Token,100);
+                        throw new Exception("Watcher readiness ignored cancellation.");
+                    } catch(OperationCanceledException) {}
+                }
+                Check(Program.HasRunAsAdminLayer("~ RUNASADMIN")&&Program.HasRunAsAdminLayer("~ WIN8RTM runasadmin  HIGHDPIAWARE")&&
+                    !Program.HasRunAsAdminLayer("~ HIGHDPIAWARE NOTRUNASADMIN RUNASADMINEX")&&!Program.HasRunAsAdminLayer(null),
+                    "Windows compatibility flag requires an exact RUNASADMIN layer");
+                using(var watchdog=new Timer { Interval=2000 }) {
+                    bool timedOut=false;
+                    watchdog.Tick+=(sender,e)=>{
+                        timedOut=true;
+                        foreach(var alert in Application.OpenForms.OfType<LauncherAlert>().ToArray())alert.Close();
+                    };
+                    watchdog.Start();
+                    Program.ShowAdministratorNotice("权限提示",100);
+                    Check(!timedOut&&!Application.OpenForms.OfType<LauncherAlert>().Any(),"unattended administrator notice closes on its own");
+                }
                 var steam=LaunchCommands.SteamOption("C:\\Tool Folder\\Launcher.exe","abc");
                 Check(steam.StartsWith("\"C:\\Tool Folder\\Launcher.exe\" --steam abc -- ") && steam.EndsWith("%command%"),"Steam wraps original executable directly, no cmd.exe lookup");
                 Check(Catalog.SteamId("steam://rungameid/553850")=="553850" && Catalog.SteamId("steam://rungameid/553850 & evil")=="","catalog cannot inject a command");
                 string folder=Path.Combine(Path.GetTempPath(),"gameboost-test-"+Guid.NewGuid().ToString("N")); Directory.CreateDirectory(folder);
+                var cleanupOnStartup=update.GetMethod("CleanupOnStartup",BindingFlags.Static|BindingFlags.NonPublic);
+                Check(cleanupOnStartup!=null,"startup has an update stage cleanup path");
+                string installExe=Path.Combine(folder,"BoostThenPlay.exe");
+                string updateId=Guid.NewGuid().ToString("N");
+                string currentStage=installExe+".updating-"+updateId+".exe";
+                string oldStage=installExe+".updating-"+Guid.NewGuid().ToString("N")+".exe";
+                string otherStage=installExe+".updating-"+Guid.NewGuid().ToString("N")+".exe";
+                string settingsBackup=Path.Combine(folder,"GameBoostLauncher.settings.json.bak");
+                foreach(string path in new[]{installExe,currentStage,oldStage,otherStage,settingsBackup})File.WriteAllText(path,"fixture");
+                File.SetLastWriteTimeUtc(oldStage,DateTime.UtcNow.AddDays(-2));
+                cleanupOnStartup.Invoke(null,new object[]{installExe,"../not-a-stage"});
+                Check(!File.Exists(oldStage) && File.Exists(currentStage) && File.Exists(otherStage) &&
+                    File.Exists(installExe) && File.Exists(settingsBackup),
+                    "startup cleans only expired matching update stages when the restart ID is invalid");
+                using(var lockedStage=new FileStream(currentStage,FileMode.Open,FileAccess.Read,FileShare.None)) {
+                    var releaseLock=Task.Run(()=>{
+                        System.Threading.Thread.Sleep(150);
+                        lockedStage.Dispose();
+                    });
+                    cleanupOnStartup.Invoke(null,new object[]{installExe,updateId});
+                    releaseLock.Wait();
+                }
+                Check(!File.Exists(currentStage) && File.Exists(otherStage) && File.Exists(installExe) && File.Exists(settingsBackup),
+                    "restart retries a locked update stage and deletes only its own temporary executable");
                 var shortcutProfile=new LaunchProfile{Name="游戏:测试",Id="shortcut-test",TargetType="Exe",Executable=typeof(Tests).Assembly.Location};
                 Check(GameShortcuts.FileName(shortcutProfile)=="游戏_测试 自动加速版.lnk","game shortcuts use the requested suffix and sanitize invalid filename characters");
                 Check(GameShortcuts.IconLocation(shortcutProfile,"fallback.exe")==shortcutProfile.Executable+",0","local game shortcut uses the game executable icon");
@@ -149,6 +304,44 @@ namespace GameBoost {
                 File.AppendAllText(file,"new "); Check(tail.Read(file).Length==0,"incomplete log line buffered");
                 File.AppendAllText(file,"record\n"); Check(tail.Read(file).Single()=="new record","split log record reassembled");
                 File.WriteAllText(file,"rotated\n"); Check(tail.Read(file).Single()=="rotated","truncated log recovered");
+                string leigodLogs=Path.Combine(folder,"resources","llogs");
+                Directory.CreateDirectory(leigodLogs);
+                File.WriteAllText(Path.Combine(leigodLogs,"socket-2026-11-30.log"),"[socket]: receive {\"code\":200,\"method\":100007,\"data\":{}}\n");
+                File.WriteAllText(Path.Combine(leigodLogs,"socket-2026-12-1.log"),"[socket]: receive {\"code\":200,\"method\":100008,\"notify\":7,\"data\":{\"game_id\":4120,\"delay\":20}}\n");
+                Check(GameExitSupervisor.ActiveGame(Path.Combine(folder,"leigod.exe"))==4120,"exit monitor reads the latest unpadded LeiGod socket log");
+                var shortDate=new DateTime(2026,12,1);
+                string padded=Path.Combine(leigodLogs,"log-2026-12-01.log"), unpadded=Path.Combine(leigodLogs,"log-2026-12-1.log");
+                File.WriteAllText(padded,"old padded\n");
+                File.WriteAllText(unpadded,"old unpadded\n");
+                var leigodTail=new LeiGodLogTail(leigodLogs,"log-",shortDate);
+                Check(!leigodTail.Read(shortDate).Any(),"both LeiGod log names skip existing records");
+                File.AppendAllText(unpadded,"[deepLink] dispatch notify-renderer: jump:path=home\n");
+                Check(leigodTail.Read(shortDate).Single().Contains("jump:path=home"),"fresh home signal from unpadded LeiGod log is visible");
+                File.AppendAllText(padded,"new padded\n");
+                Check(leigodTail.Read(shortDate).Single()=="new padded","padded LeiGod logs remain supported");
+                File.WriteAllText(Path.Combine(leigodLogs,"log-2026-12-2.log"),"after midnight\n");
+                Check(leigodTail.Read(shortDate.AddDays(1)).Single()=="after midnight","new LeiGod log is read from its start after midnight");
+                var runningClientLog=Path.Combine(leigodLogs,"log-2026-11-28.log");
+                File.WriteAllText(runningClientLog,"[deepLink] dispatch notify-renderer: jump:path=home\n");
+                var overnightClient=new LeiGodLogTail(leigodLogs,"log-",shortDate);
+                Check(!overnightClient.Read(shortDate).Any(),"old home events are not replayed by a new acceleration request");
+                const string homeAfterMidnight="[deepLink] dispatch notify-renderer: jump:path=home after midnight";
+                File.AppendAllText(runningClientLog,homeAfterMidnight+"\n");
+                Check(overnightClient.Read(shortDate).SingleOrDefault()==homeAfterMidnight,
+                    "fresh home events in a log named for an earlier day open the ready gate");
+                File.AppendAllText(runningClientLog,"still on the old file\n");
+                File.AppendAllText(Path.Combine(leigodLogs,"log-2026-12-2.log"),"second file\n");
+                var crossedMidnight=overnightClient.Read(shortDate.AddDays(1)).ToArray();
+                Check(crossedMidnight.Length==3 && crossedMidnight.Contains("still on the old file") &&
+                    crossedMidnight.Contains("after midnight") && crossedMidnight.Contains("second file"),
+                    "a request spanning midnight keeps existing offsets and picks up the new day file");
+
+                var overnightSocket=new LeiGodLogTail(leigodLogs,"socket-",shortDate.AddDays(1));
+                Check(!overnightSocket.Read(shortDate.AddDays(1)).Any(),"old connection events are not replayed");
+                File.AppendAllText(Path.Combine(leigodLogs,"socket-2026-12-1.log"),
+                    "[socket]: receive {\"code\":200,\"method\":100008,\"notify\":7,\"data\":{\"game_id\":4120,\"delay\":20}}\n");
+                Check(LeigodProvider.ParseState(overnightSocket.Read(shortDate.AddDays(1)),4120)==true,
+                    "fresh connection events in the previous day's socket log are recognized");
                 var store=new SettingsStore(Path.Combine(folder,"settings.json")); var settings=new LauncherSettings(); settings.ClientPath="C:\\Example\\leigod.exe";
                 settings.Profiles.Add(new LaunchProfile { Id="test",Name="游戏 中文",GameId=4120,TargetType="Steam",SteamAppId="553850" }); store.Save(settings);
                 Check(store.Load().Profiles.Single().Name=="游戏 中文","portable settings round-trip");
@@ -171,6 +364,7 @@ namespace GameBoost {
                 Check(roots.SequenceEqual(new[]{@"D:\Games",@"G:\SteamLibrary"}),"Steam library paths decode VDF backslashes");
                 settings.LibraryPaths.Add(library);store.Save(settings);
                 Check(store.Load().LibraryPaths.Single()==library && store.Load().Profiles.Count==1,"library paths persist without replacing game profiles");
+                Check(!File.Exists(store.PathName+".bak"),"saving existing settings does not produce a backup file");
                 var decoded=Json.Obj(Json.New().DeserializeObject(NativeTimeCodec.Decode("tQFyfxIRojp5VV0af2aH+NTIV8bVNTg0IucyDzXNbZRx4eIOK7u+ZkTb5Lc=")));
                 Check(Json.Number(Json.Obj(Json.Get(decoded,"data")),"pause_status",-1)==1,"native timer response decoding");
                 Check(NativeTimeCodec.Decode(NativeTimeCodec.Encode("{\"中文\":1}"))=="{\"中文\":1}","timer codec UTF-8 round-trip");
@@ -190,15 +384,59 @@ namespace GameBoost {
                 var native=NativeTimeSession.FromLogLine("[post] \"https://api1.leigod.com/client/pause/status?account_token=fake&hardware_id=device\" ~ body ~");
                 Check(native!=null && native.ActionUri("/client/pause").Host=="api1.leigod.com","timer action stays on native origin");
                 Check(NativeTimeSession.FromLogLine("[post] \"https://webapi.leigod.com/client/pause/status?account_token=fake\"")==null && NativeTimeSession.FromLogLine("[post] \"https://api1.leigod.com.evil.test/client/pause/status?account_token=fake\"")==null,"alternate or lookalike timer hosts rejected");
-                var exitState=new GameExitState(TimeSpan.FromSeconds(5)); var when=DateTime.UtcNow;
+                var exitState=new GameExitState(TimeSpan.FromSeconds(GameExitSupervisor.ExitConfirmationSeconds)); var when=DateTime.UtcNow;
                 Check(!exitState.Observe(false,when),"no pause before game is ever seen");
                 Check(!exitState.Observe(true,when),"running game never pauses timer");
-                Check(!exitState.Observe(false,when.AddSeconds(1)) && !exitState.Observe(false,when.AddSeconds(5)),"exit grace period prevents premature pause");
-                Check(!exitState.Observe(true,when.AddSeconds(6)),"game handoff or restart cancels exit countdown");
-                exitState.Observe(false,when.AddSeconds(7));
-                Check(exitState.Observe(false,when.AddSeconds(12)),"timer eligible only after real game exits");
+                Check(!exitState.Observe(false,when.AddSeconds(1)) && !exitState.Observe(false,when.AddMilliseconds(2999)),"exit grace period prevents premature pause");
+                Check(!exitState.Observe(true,when.AddSeconds(3)),"game handoff or restart cancels exit countdown");
+                exitState.Observe(false,when.AddSeconds(4));
+                Check(!exitState.Observe(false,when.AddMilliseconds(5999)) && exitState.Observe(false,when.AddSeconds(6)),"timer eligible after two seconds of confirmed exit");
                 Check(GameExitSupervisor.MayPause(4120,4120,0) && !GameExitSupervisor.MayPause(4120,777,0) && !GameExitSupervisor.MayPause(4120,4120,1),"other game sessions prevent global timer pause");
                 Check(GameExitSupervisor.Names(new LaunchProfile{ProcessName="helldivers2.exe;steam.exe|OTHER.exe"}).SequenceEqual(new[]{"helldivers2","OTHER"}),"game process detection excludes persistent Steam client");
+                using(var prompt=new AutoPausePrompt(token=>"paused",text=>{}))
+                    Check(prompt.StartPosition==FormStartPosition.CenterScreen&&prompt.TopMost,"pause prompt opens centered and stays above the accelerator");
+                using(var owner=new Form())
+                using(var cancelPause=new System.Threading.CancellationTokenSource()) {
+                    cancelPause.Cancel();
+                    bool attempted=false;
+                    var pauseTask=AutoPausePrompt.ShowAsync(owner,token=>{attempted=true;return "paused";},text=>{},cancelPause.Token);
+                    Check(Application.OpenForms.OfType<AutoPausePrompt>().Any(prompt=>prompt.Visible&&prompt.Owner==owner&&prompt.TopMost),
+                        "manual stop displays the shared topmost pause prompt in the main UI");
+                    var deadline=System.Diagnostics.Stopwatch.StartNew();
+                    while(!pauseTask.IsCompleted&&deadline.ElapsedMilliseconds<3000) {Application.DoEvents();System.Threading.Thread.Sleep(10);}
+                    Check(pauseTask.IsCanceled&&!attempted&&!Application.OpenForms.OfType<AutoPausePrompt>().Any(),
+                        "cancelling manual stop closes its prompt without running the pause action");
+                }
+                int pauseAttempts=0, retryWaits=0;
+                Func<Func<string>,Action<PauseNotConfirmedException>,string> retryPause=(attempt,wait)=>
+                    AutoPausePrompt.RetryUnconfirmed(()=>Task.FromResult(attempt()),error=>{wait(error);return Task.FromResult(0);}).GetAwaiter().GetResult();
+                Check(retryPause(()=>{pauseAttempts++;return "paused";},error=>retryWaits++)=="paused"
+                    && pauseAttempts==1&&retryWaits==0,"confirmed pause is not retried");
+                pauseAttempts=0;
+                string firstFailure=null;
+                string latePause=retryPause(()=>{
+                    if(++pauseAttempts==1)throw new PauseNotConfirmedException("first click unconfirmed");
+                    return "paused";
+                },error=>{retryWaits++;firstFailure=error.Message;});
+                Check(latePause=="paused"&&pauseAttempts==2&&retryWaits==1&&firstFailure=="first click unconfirmed","unconfirmed pause logs the first failure and retries once");
+                pauseAttempts=0;retryWaits=0;
+                try {
+                    retryPause(()=>{pauseAttempts++;throw new PauseNotConfirmedException("still unconfirmed");},error=>retryWaits++);
+                    throw new Exception("Pause failure was swallowed.");
+                } catch(PauseNotConfirmedException) {}
+                Check(pauseAttempts==2&&retryWaits==1,"a second unconfirmed pause is not retried");
+                pauseAttempts=0;
+                try {
+                    retryPause(()=>{pauseAttempts++;throw new PauseNotConfirmedException("first click unconfirmed");},error=>{throw new PauseSupersededException();});
+                    throw new Exception("Superseded pause was not interrupted.");
+                } catch(PauseSupersededException) {}
+                Check(pauseAttempts==1,"new game activity blocks the retry");
+                pauseAttempts=0;retryWaits=0;
+                try {
+                    retryPause(()=>{pauseAttempts++;throw new OperationCanceledException();},error=>retryWaits++);
+                    throw new Exception("Cancellation was swallowed.");
+                } catch(OperationCanceledException) {}
+                Check(pauseAttempts==1&&retryWaits==0,"cancelled pause is not retried");
                 Check(GameExitSupervisor.Names(new LaunchProfile{TargetType="Exe",Executable=@"C:\Game\Launcher.exe",ProcessName=""}).Length==0,"unknown launcher process is not mistaken for the real game");
                 Check(Json.New().Deserialize<LaunchProfile>("{\"GameId\":4120}").PauseTimeOnExit,"existing profiles enable requested auto-pause default");
                 var manual=new LaunchProfile { GameId=4120,Name="我的配置",GameTitle="绝地潜兵2",TargetType="Exe",SteamAppId="999999",Executable=@"C:\example\game.exe" };
@@ -212,15 +450,77 @@ namespace GameBoost {
                 var fresh=new SettingsStore(Path.Combine(folder,"fresh-settings.json")).Load();
                 Check(!fresh.SetupCompleted && fresh.ClientPath=="" && fresh.LibraryPaths.Count==0 && fresh.Profiles.Count==0,"first launch starts with no configured paths or games and requires setup");
                 using(var cleanSettings=new ClientSettingsDialog(fresh)) {
-                    Check(cleanSettings.LibraryPaths.Count==0,"opening settings does not auto-discover Steam libraries");
-                    ((System.Threading.Tasks.Task)typeof(ClientSettingsDialog).GetMethod("Scan",setupFlags).Invoke(cleanSettings,null)).GetAwaiter().GetResult();
-                    Check(cleanSettings.LibraryPaths.Count==0,"scanning without selected folders does not add automatic library paths");
+                    var tabs=cleanSettings.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<RadioButton>();
+                    Check(tabs.Select(tab=>tab.Text).SequenceEqual(new[]{"雷神连接","检查更新"}),
+                        "settings leaves library scanning to the add game flow");
+                }
+                using(var scanSave=new Button())
+                using(var scanner=new LocalGameScanPanel(fresh,libraryCatalog,scanSave)) {
+                    Check(scanner.LibraryPaths.Count==0,"opening the scan page does not auto-discover Steam libraries");
+                    ((System.Threading.Tasks.Task)typeof(LocalGameScanPanel).GetMethod("Scan",setupFlags).Invoke(scanner,null)).GetAwaiter().GetResult();
+                    Check(scanner.LibraryPaths.Count==0,"scanning without selected folders does not add automatic library paths");
+                }
+                foreach(var existing in new[]{new LaunchProfile{GameId=4120},new LaunchProfile{GameId=9999,SteamAppId="553850"}}) {
+                    var scanSettings=new LauncherSettings{LibraryPaths=new List<string>{library},Profiles=new List<LaunchProfile>{existing}};
+                    using(var scanSave=new Button())
+                    using(var scanner=new LocalGameScanPanel(scanSettings,libraryCatalog,scanSave)) {
+                        var scan=(Task)typeof(LocalGameScanPanel).GetMethod("Scan",setupFlags).Invoke(scanner,null);
+                        var deadline=System.Diagnostics.Stopwatch.StartNew();
+                        while(!scan.IsCompleted&&deadline.ElapsedMilliseconds<3000) {Application.DoEvents();System.Threading.Thread.Sleep(10);}
+                        Check(scan.IsCompleted,"local scan finishes loading the test library");
+                        scan.GetAwaiter().GetResult();
+                        var results=(ListView)typeof(LocalGameScanPanel).GetField("games",setupFlags).GetValue(scanner);
+                        var row=results.Items.Cast<ListViewItem>().Single();
+                        var check=new ItemCheckEventArgs(row.Index,CheckState.Checked,CheckState.Unchecked);
+                        typeof(ListView).GetMethod("OnItemCheck",setupFlags).Invoke(results,new object[]{check});
+                        Check(row.Text.EndsWith("（已添加）")&&check.NewValue==CheckState.Unchecked&&scanner.SelectedGames.Count==0,
+                            "a library result already present by accelerator game ID or Steam app ID is labelled and cannot be selected");
+                    }
+                }
+                using(var addGame=new GameEditor(libraryCatalog,null,fresh,scanner=>false))
+                using(var wizardEditor=new GameEditor(libraryCatalog,null))
+                using(var editGame=new GameEditor(libraryCatalog,manual)) {
+                    var tabs=addGame.Controls.Find("addGameTabs",true).OfType<TableLayoutPanel>().SingleOrDefault();
+                    Check(tabs!=null&&tabs.Dock==DockStyle.Top&&tabs.ColumnCount==2&&tabs.ColumnStyles.Cast<ColumnStyle>().All(col=>col.SizeType==SizeType.Percent&&col.Width==50)&&
+                        tabs.Controls.OfType<RadioButton>().Select(tab=>tab.Text).SequenceEqual(new[]{"从加速器搜索","扫描本地游戏"})&&
+                        wizardEditor.Controls.Find("addGameTabs",true).Length==0&&editGame.Controls.Find("addGameTabs",true).Length==0,
+                        "the add game window has two equal-width tabs, while setup and editing keep their single page");
+                    var searchTab=(RadioButton)tabs.GetControlFromPosition(0,0);
+                    var localTab=(RadioButton)tabs.GetControlFromPosition(1,0);
+                    var scanner=addGame.Controls.OfType<Panel>().SelectMany(panel=>panel.Controls.OfType<LocalGameScanPanel>()).Single();
+                    var searchInput=(TextBox)typeof(GameEditor).GetField("search",setupFlags).GetValue(addGame);
+                    var searchSave=addGame.AcceptButton;
+                    Check(searchTab.Checked&&Math.Abs(searchTab.Width-localTab.Width)<=1&&scanner.Parent.Top==tabs.Bottom,
+                        "accelerator search opens first and the two methods share the area below the tabs");
+                    searchInput.Text="测试搜索";
+                    localTab.Checked=true;
+                    var localSave=addGame.AcceptButton;
+                    typeof(LocalGameScanPanel).GetMethod("AddPath",setupFlags).Invoke(scanner,new object[]{library,true});
+                    var scanResults=(ListView)typeof(LocalGameScanPanel).GetField("games",setupFlags).GetValue(scanner);
+                    scanResults.Items.Add(new ListViewItem(installed[0].Name){Tag=installed[0],Checked=true});
+                    searchTab.Checked=true;
+                    Check(addGame.AcceptButton==searchSave&&localSave!=searchSave&&searchInput.Text=="测试搜索"&&scanner.LibraryPaths.Single()==library&&
+                        scanner.SelectedGames.Single()==installed[0],
+                        "switching the inline page changes the default action and preserves inputs on both pages");
                 }
                 string setupClient=Path.Combine(folder,"leigod.exe");File.WriteAllText(setupClient,"test fixture, never execute");
                 using(var wizard=new SetupWizard(fresh)) {
                     var wizardType=typeof(SetupWizard);
                     var clientInput=(TextBox)wizardType.GetField("client",setupFlags).GetValue(wizard);
-                    var folderInput=(TextBox)wizardType.GetField("folder",setupFlags).GetValue(wizard);
+                    var acceleratorPanel=(Panel)wizardType.GetField("accelerator",setupFlags).GetValue(wizard);
+                    var detect=acceleratorPanel.Controls.OfType<Button>().SingleOrDefault(button=>button.Text=="自动检测");
+                    var choose=acceleratorPanel.Controls.OfType<Button>().SingleOrDefault(button=>button.Text=="手动选择");
+                    var pathBox=clientInput.Parent;
+                    Check(detect!=null&&choose!=null&&pathBox.Parent==acceleratorPanel&&pathBox.Right<detect.Left&&detect.Right<choose.Left&&
+                        pathBox.Top==detect.Top&&detect.Top==choose.Top&&pathBox.Height==detect.Height&&detect.Height==choose.Height,
+                        "wizard path field and detection buttons share one equal-height row");
+                    var libraryPanel=(Panel)wizardType.GetField("library",setupFlags).GetValue(wizard);
+                    var directoryList=libraryPanel.Controls.OfType<ListBox>().Single();
+                    var libraryActions=libraryPanel.Controls.OfType<Button>().OrderBy(button=>button.Top).ToArray();
+                    Check(libraryActions.Select(button=>button.Text).SequenceEqual(new[]{"自动检测","移除","浏览"})&&
+                        !libraryPanel.Controls.OfType<TextBox>().Any()&&libraryActions.All(button=>button.Left>directoryList.Right&&button.Left==libraryActions[0].Left&&button.Width==libraryActions[0].Width)&&
+                        libraryActions[0].Top==directoryList.Top&&libraryActions[2].Bottom==directoryList.Bottom,
+                        "wizard library actions align with the directory list and replace the old path row");
                     var advance=wizardType.GetMethod("Advance",setupFlags);
                     Check(clientInput.Text=="" && wizard.LibraryPaths.Count==0,"setup wizard starts with empty accelerator and library choices");
                     advance.Invoke(wizard,null);
@@ -229,8 +529,15 @@ namespace GameBoost {
                     Check((int)wizardType.GetField("step",setupFlags).GetValue(wizard)==1,"valid accelerator advances to library selection");
                     advance.Invoke(wizard,null);
                     Check(wizard.DialogResult!=DialogResult.OK,"wizard requires at least one library directory");
-                    folderInput.Text=library;advance.Invoke(wizard,null);
-                    Check((int)wizardType.GetField("step",setupFlags).GetValue(wizard)==2 && wizard.DialogResult!=DialogResult.OK && wizard.LibraryPaths.Single()==library,"adding a typed directory advances to game scanning without finishing setup");
+                    wizardType.GetMethod("AddLibrary",setupFlags).Invoke(wizard,new object[]{library});advance.Invoke(wizard,null);
+                    Check((int)wizardType.GetField("step",setupFlags).GetValue(wizard)==2 && wizard.DialogResult!=DialogResult.OK && wizard.LibraryPaths.Single()==library,"adding a selected directory advances to game scanning without finishing setup");
+                    var setupGames=(ListView)wizardType.GetField("games",setupFlags).GetValue(wizard);
+                    var automatic=new InstalledGame{GameId=manual.GameId,Name="检测结果",Platform="Steam"};
+                    setupGames.Items.Add(new ListViewItem(automatic.Name){Tag=automatic});
+                    wizardType.GetMethod("AddManualGame",setupFlags).Invoke(wizard,new object[]{manual});
+                    wizardType.GetMethod("ClearScannedGames",setupFlags).Invoke(wizard,null);
+                    Check(setupGames.Items.Count==1&&wizard.SelectedProfiles.Single()==manual,
+                        "wizard keeps the checked manual game and its custom launch profile across rescans");
                     advance.Invoke(wizard,null);
                     Check(wizard.DialogResult==DialogResult.OK,"setup can finish on the scan page with games added later");
                     Check(!fresh.SetupCompleted && fresh.ClientPath=="" && fresh.LibraryPaths.Count==0,"wizard edits do not mutate settings before they are saved");
@@ -243,13 +550,16 @@ namespace GameBoost {
                     Check(main.Text=="BoostThenPlay" && labels.Any(label=>label.Text=="BoostThenPlay"),"main window and sidebar show the product name");
                     var builtVersion=typeof(MainForm).Assembly.GetName().Version;
                     var versionLabel=labels.Single(label=>label.Text=="v"+builtVersion.ToString(builtVersion.Revision>0?4:3));
-                    Check(versionLabel.Dock==DockStyle.Bottom && versionLabel.Controls.Count==0,
-                        "the sidebar footer shows only the running build version");
-                    using(var settingsDialog=new ClientSettingsDialog(fresh)) {
-                        var settingsTabs=settingsDialog.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<RadioButton>();
-                        Check(settingsTabs.Select(tab=>tab.Text).SequenceEqual(new[]{"游戏库","雷神连接","检查更新"}),
-                            "check for updates is a peer of the connection settings");
-                    }
+                    var clientState=(Label)typeof(MainForm).GetField("clientState",setupFlags).GetValue(main);
+                    typeof(MainForm).GetMethod("UpdateClient",setupFlags).Invoke(main,null);
+                    Check(versionLabel.Dock==DockStyle.Bottom&&clientState.Parent==versionLabel.Parent&&clientState.Bottom==versionLabel.Top&&
+                        clientState.Text=="加速器已识别","accelerator status is shown above the running build version");
+                    var settingsEntry=(Button)typeof(MainForm).GetField("settingsButton",setupFlags).GetValue(main);
+                    var addEntry=(Button)typeof(MainForm).GetField("add",setupFlags).GetValue(main);
+                    var sidebar=versionLabel.Parent;
+                    Check(settingsEntry.Parent==addEntry.Parent && settingsEntry.Parent.Parent==sidebar &&
+                        addEntry.Top>=settingsEntry.Bottom && addEntry.Left==settingsEntry.Left && addEntry.Width==settingsEntry.Width,
+                        "add game is directly below settings in the sidebar");
                     var gameActions=new[]{"start","only","stop"}.Select(name=>(Button)typeof(MainForm)
                         .GetField(name,BindingFlags.Instance|BindingFlags.NonPublic).GetValue(main)).ToArray();
                     Check(gameActions[0].Parent.Controls.OfType<Button>().SequenceEqual(gameActions) &&
@@ -263,16 +573,54 @@ namespace GameBoost {
                         button.Height==gameActions[0].Height),"edit and removal align with the acceleration actions");
                     var adOption=(CheckBox)typeof(MainForm).GetField("closeLeiGodAds",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(main);
                     Check(adOption.Text=="自动关闭广告" && !adOption.Checked,"ad closing is opt-in on existing settings");
+                    var minimizeOption=adOption.Parent.Controls.OfType<CheckBox>().SingleOrDefault(box=>box!=adOption);
+                    Check(minimizeOption!=null&&minimizeOption.Text=="暂停成功后最小化雷神"&&minimizeOption.Checked&&
+                        ((TableLayoutPanel)adOption.Parent).GetRow(minimizeOption)>((TableLayoutPanel)adOption.Parent).GetRow(adOption)&&
+                        minimizeOption.Left==adOption.Left,"automatic minimization defaults on and appears below ad closing");
                     var adCard=adOption.Parent.Parent;
                     var pageLayout=(TableLayoutPanel)adCard.Parent;
                     var launchCard=pageLayout.GetControlFromPosition(0,1);
                     Check(pageLayout.GetControlFromPosition(0,2)==adCard &&
                         launchCard.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<Label>().Any(label=>label.Text=="启动入口"),
                         "ad controls are in their own card below the launch card");
+                    var logView=(RichTextBox)typeof(MainForm).GetField("log",setupFlags).GetValue(main);
+                    var logCard=logView.Parent;
+                    var accelerationCard=gameActions[0].Parent.Parent.Parent;
+                    var content=pageLayout.Parent;
+                    var cards=new[]{logCard,launchCard,adCard,accelerationCard};
+                    float homeScale=main.CurrentAutoScaleDimensions.Height/96f;
+                    int homeSpacing=(int)Math.Round(12*homeScale);
+                    Check(content.Padding.All==homeSpacing&&cards.All(card=>card.Padding.All==homeSpacing)&&cards.Take(3).All(card=>card.Margin.Bottom==homeSpacing),
+                        "home uses 12-pixel outer padding, card padding, and gaps at 96 DPI");
+                    Check(addEntry.Text=="添加游戏" && content.Padding.Top==content.Padding.Right &&
+                        pageLayout.Top==content.Padding.Top && logCard.Top==0 && logView.Height>0 &&
+                        pageLayout.GetRow(logCard)==0 && pageLayout.GetRow(accelerationCard)==pageLayout.RowCount-1 &&
+                        logCard.Bottom<launchCard.Top && adCard.Bottom<accelerationCard.Top &&
+                        accelerationCard.Bottom==pageLayout.ClientSize.Height,
+                        "home shows the plain add button, equal top and right margins, log first and actions last");
+                    var statusHeading=logCard.Controls.OfType<Label>().Single();
+                    var launchLayout=launchCard.Controls.OfType<TableLayoutPanel>().Single();
+                    var launchHeading=launchLayout.Controls.OfType<Label>().Single(label=>label.Text=="启动入口");
+                    Check(statusHeading.Text=="准备就绪" && statusHeading.Font.SizeInPoints==launchHeading.Font.SizeInPoints &&
+                        statusHeading.TextAlign==System.Drawing.ContentAlignment.TopLeft && launchHeading.TextAlign==System.Drawing.ContentAlignment.TopLeft &&
+                        statusHeading.Top==statusHeading.Left && launchLayout.Top+launchHeading.Top==launchLayout.Left+launchHeading.Left,
+                        "status and launch headings share a font size and equal top and left padding");
+                    main.Size=main.MinimumSize;
+                    var launchHint=launchLayout.Controls.OfType<Label>().FirstOrDefault(label=>label.Text.Contains("任选其一"));
+                    Check(launchHint!=null&&launchHint.Text.Contains("Sunshine")&&launchHint.Text.Contains("预加速")&&
+                        launchHint.PreferredWidth<=launchHint.Width,"the home warning covers duplicate Steam and Sunshine acceleration and fits the minimum width");
+                    Check(main.Height<=(int)Math.Round(640*homeScale)&&logView.Height>0&&accelerationCard.Bottom<=pageLayout.ClientSize.Height&&
+                        gameActions.All(button=>button.Bottom<=button.Parent.ClientSize.Height),
+                        "home keeps the log and bottom actions within a shorter minimum window");
                     adOption.Checked=true;
                     Check(setupStore.Load().CloseLeiGodAds,"toggling ad closing persists the setting");
                     adOption.Checked=false;
                     Check(!setupStore.Load().CloseLeiGodAds,"ad closing can be switched off again");
+                    minimizeOption.Checked=false;
+                    Check(!setupStore.Load().MinimizeLeiGodAfterPause&&!setupStore.Load().CloseLeiGodAds,
+                        "automatic minimization persists independently from ad closing");
+                    minimizeOption.Checked=true;
+                    Check(setupStore.Load().MinimizeLeiGodAfterPause,"automatic minimization can be re-enabled");
                 }
                 using(var cancelled=new SetupWizard(new LauncherSettings())) { cancelled.DialogResult=DialogResult.Cancel; }
                 Check(!new SettingsStore(Path.Combine(folder,"cancelled-settings.json")).Load().SetupCompleted,"cancelled setup remains incomplete for the next launch");

@@ -51,12 +51,20 @@ namespace GameBoost {
         public void Dispose(){timeout.Dispose();Release();GC.KeepAlive(mouseCallback);GC.KeepAlive(keyboardCallback);}
     }
     public sealed class AutoPausePrompt : Form {
-        readonly Func<CancellationToken,string> operation;readonly Action<string> report;
-        readonly CancellationTokenSource cancellation=new CancellationTokenSource();
-        readonly Label detail;PauseInputGuard guard;bool finished;
+        readonly Func<CancellationToken,Action,string> operation;readonly Action<string> report;
+        readonly CancellationTokenSource cancellation;
+        readonly Label detail,hint;
+        readonly bool automatic;
+        PauseInputGuard guard;bool finished;
         public string Result;public Exception Error;
-        public AutoPausePrompt(Func<CancellationToken,string> operation,Action<string> report) {
+        public AutoPausePrompt(Func<CancellationToken,string> operation,Action<string> report)
+            :this((token,keepPromptAbove)=>operation(token),report) {}
+        AutoPausePrompt(Func<CancellationToken,Action,string> operation,Action<string> report,
+            CancellationToken cancellationToken=default(CancellationToken),bool automatic=true) {
             this.operation=operation;this.report=report;
+            this.automatic=automatic;
+            cancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,CancellationToken.None);
+            SuspendLayout();
             Text="暂停雷神时长";ClientSize=new Size(446,152);FormBorderStyle=FormBorderStyle.FixedToolWindow;
             ControlBox=false;ShowInTaskbar=false;TopMost=true;BackColor=Theme.Surface;ForeColor=Theme.Ink;Font=Theme.Font(9.5f);
             var layout=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(20,12,20,16),Margin=Padding.Empty,ColumnCount=1,RowCount=4};
@@ -64,36 +72,80 @@ namespace GameBoost {
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute,32));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,30));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,28));layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             var title=Theme.Label("正在暂停雷神时长",15,true);title.Dock=DockStyle.Fill;title.Margin=Padding.Empty;layout.Controls.Add(title,0,0);
             detail=Theme.Label("正在准备切换到雷神。",10,false);detail.Dock=DockStyle.Fill;detail.Margin=Padding.Empty;layout.Controls.Add(detail,0,1);
-            var hint=Theme.Label("按 Esc 可取消。鼠标点击最多暂停 10 秒。",10,false);hint.Dock=DockStyle.Fill;hint.Margin=Padding.Empty;layout.Controls.Add(hint,0,2);
+            hint=Theme.Label("按 Esc 可取消。鼠标点击最多暂停 10 秒。",10,false);hint.Dock=DockStyle.Fill;hint.Margin=Padding.Empty;layout.Controls.Add(hint,0,2);
             var progress=new ProgressBar{Style=ProgressBarStyle.Marquee,MarqueeAnimationSpeed=24,Dock=DockStyle.Bottom,Height=5,Margin=Padding.Empty};layout.Controls.Add(progress,0,3);
-            Controls.Add(layout);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
-            StartPosition=FormStartPosition.Manual;
-            Shown+=async(s,e)=>{var area=Screen.PrimaryScreen.WorkingArea;Location=new Point(area.Right-Width-24,area.Bottom-Height-24);await Execute();};
+            Controls.Add(layout);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;ResumeLayout(true);
+            StartPosition=FormStartPosition.CenterScreen;
+            Shown+=async(s,e)=>await Execute();
             FormClosing+=(s,e)=>{if(!finished){cancellation.Cancel();if(guard!=null)guard.Release();e.Cancel=true;}};
+        }
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        async Task<string> RunAttempt() {
+            using(var attempt=CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token)) {
+                guard=new PauseInputGuard(attempt);
+                try {
+                    hint.Text="按 Esc 可取消。鼠标点击最多暂停 10 秒。";
+                    report("鼠标点击保护已开启，Esc 可取消，10 秒自动解除。");
+                    await Task.Delay(650,attempt.Token);
+                    detail.Text="正在识别雷神按钮并确认暂停结果…";
+                    IntPtr promptWindow=Handle;
+                    return await Task.Run(()=>operation(attempt.Token,()=>Desktop.SetTopMost(promptWindow,true)),attempt.Token);
+                } catch(OperationCanceledException) {
+                    if(guard.TimedOut)throw new TimeoutException();
+                    throw;
+                } finally {
+                    guard.Dispose();guard=null;
+                    report("鼠标点击保护已解除。");
+                }
+            }
         }
         async Task Execute() {
             try {
-                guard=new PauseInputGuard(cancellation);
-                report("显示自动暂停提示；鼠标点击保护已开启，Esc 可取消，10 秒自动解除。");
-                await Task.Delay(650,cancellation.Token);
-                detail.Text="正在雷神窗口查找暂停按钮…";
-                Result=await Task.Run(()=>operation(cancellation.Token),cancellation.Token);
+                report(automatic?"显示自动暂停提示。":"显示手动暂停提示。");
+                cancellation.Token.ThrowIfCancellationRequested();
+                Result=await RetryUnconfirmed(RunAttempt,failure=>{
+                    detail.Text="首次未确认暂停，3 秒后重试。";
+                    hint.Text="鼠标点击已恢复，正在等待重试。";
+                    report("首次未确认暂停，3 秒后重新检查雷神按钮。原因："+failure.Message);
+                    return Task.Delay(3000,cancellation.Token);
+                });
             }catch(OperationCanceledException){
-                if(guard!=null&&guard.TimedOut)Error=new TimeoutException();
-                else Error=new OperationCanceledException("已取消自动暂停，鼠标点击已恢复。");
+                Error=new OperationCanceledException(automatic?"已取消自动暂停，鼠标点击已恢复。":"已取消手动暂停，鼠标点击已恢复。");
             }
             catch(Exception e){Error=e;}
             finally {
-                if(guard!=null){guard.Dispose();guard=null;}
-                report("自动暂停鼠标点击保护已解除。");
                 finished=true;Close();
             }
         }
-        protected override void Dispose(bool disposing){if(disposing){if(guard!=null)guard.Dispose();cancellation.Dispose();}base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){if(disposing&&!IsDisposed){if(guard!=null)guard.Dispose();cancellation.Dispose();}base.Dispose(disposing);}
+        internal static async Task<string> RetryUnconfirmed(Func<Task<string>> attempt,Func<PauseNotConfirmedException,Task> beforeRetry) {
+            PauseNotConfirmedException failure;
+            try { return await attempt(); }
+            catch(PauseNotConfirmedException e) { failure=e; }
+            await beforeRetry(failure);
+            return await attempt();
+        }
+
+        internal static async Task<string> ShowAsync(Form owner,Func<CancellationToken,string> operation,
+            Action<string> report,CancellationToken cancellation) {
+            using(var prompt=new AutoPausePrompt((token,keepPromptAbove)=>operation(token),report,cancellation,automatic:false)) {
+                var closed=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                prompt.FormClosed+=(s,e)=>closed.TrySetResult(true);
+                prompt.Show(owner);
+                await closed.Task;
+                if(prompt.Error!=null)throw prompt.Error;
+                return prompt.Result;
+            }
+        }
+
         public static string Run(Func<CancellationToken,string> operation,Action<string> report) {
+            return Run((token,keepPromptAbove)=>operation(token),report);
+        }
+        internal static string Run(Func<CancellationToken,Action,string> operation,Action<string> report) {
             string result=null;Exception error=null;
             var thread=new Thread(()=>{
-                try{using(var prompt=new AutoPausePrompt(operation,report)){prompt.ShowDialog();result=prompt.Result;error=prompt.Error;}}
+                try{using(var prompt=new AutoPausePrompt(operation,report)){Application.Run(prompt);result=prompt.Result;error=prompt.Error;}}
                 catch(Exception e){error=e;}
             });
             thread.SetApartmentState(ApartmentState.STA);thread.IsBackground=true;thread.Start();thread.Join();
@@ -131,10 +183,16 @@ namespace GameBoost {
             CancelButton=dismiss;
         }
 
-        internal static void ShowFailure(IWin32Window owner,string clientPath) {
-            using(var dialog=new PauseFailureDialog()) {
+        internal static void ShowFailure(IWin32Window owner,string clientPath,int autoCloseMs=0) {
+            using(var dialog=new PauseFailureDialog())
+            using(var timeout=new System.Windows.Forms.Timer()) {
                 dialog.StartPosition=owner==null?FormStartPosition.CenterScreen:FormStartPosition.CenterParent;
                 dialog.TopMost=owner==null;
+                if(autoCloseMs>0) {
+                    timeout.Interval=autoCloseMs;
+                    timeout.Tick+=(sender,e)=>{timeout.Stop();dialog.Close();};
+                    dialog.Shown+=(sender,e)=>timeout.Start();
+                }
                 if(dialog.ShowDialog(owner)!=DialogResult.OK)return;
             }
             try { LeigodProvider.OpenHome(clientPath,showWindow:true); }

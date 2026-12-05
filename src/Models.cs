@@ -33,6 +33,7 @@ namespace GameBoost {
         public List<string> LibraryPaths=new List<string>();
         public bool SetupCompleted;
         public bool CloseLeiGodAds;
+        public bool MinimizeLeiGodAfterPause=true;
     }
     public static class Json {
         public static JavaScriptSerializer New() { return new JavaScriptSerializer { MaxJsonLength=64*1024*1024, RecursionLimit=120 }; }
@@ -64,7 +65,7 @@ namespace GameBoost {
             Directory.CreateDirectory(Path.GetDirectoryName(PathName));
             string temp=PathName+".tmp-"+Guid.NewGuid().ToString("N");
             File.WriteAllText(temp,Json.New().Serialize(settings),new UTF8Encoding(false));
-            if (File.Exists(PathName)) File.Replace(temp,PathName,PathName+".bak"); else File.Move(temp,PathName);
+            if (File.Exists(PathName)) File.Replace(temp,PathName,null); else File.Move(temp,PathName);
         }
     }
     public static class WinArguments {

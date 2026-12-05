@@ -68,6 +68,8 @@ namespace GameBoost.Visual {
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect rect);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr h,int index);
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
         [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h,int command);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
@@ -102,7 +104,36 @@ namespace GameBoost.Visual {
             if(windows.Length>1)throw new InvalidOperationException("没有找到唯一的雷神主窗口。");
             return windows.SingleOrDefault();
         }
+        internal static Rectangle WindowBounds(IntPtr window) {
+            Rect bounds;
+            if(!GetWindowRect(window,out bounds))throw new InvalidOperationException("无法读取雷神窗口位置。");
+            return Rectangle.FromLTRB(bounds.Left,bounds.Top,bounds.Right,bounds.Bottom);
+        }
+        internal static bool IsTopMost(IntPtr window) { return (GetWindowLongW(window,-20)&8)!=0; }
+        internal static bool SetTopMost(IntPtr window,bool topMost) {
+            const uint noSize=1,noMove=2,noActivate=0x10,noOwnerOrder=0x200;
+            return SetWindowPos(window,new IntPtr(topMost?-1:-2),0,0,0,0,noSize|noMove|noActivate|noOwnerOrder);
+        }
+        internal static bool ReturnFocus(IntPtr from,IntPtr to,string name,bool minimizeIfTopMost) {
+            if(GetForegroundWindow()!=from||!Front(to,true,name))return false;
+            const int minimizeWithoutActivation=7;
+            if(minimizeIfTopMost&&IsTopMost(from))ShowWindowAsync(from,minimizeWithoutActivation);
+            return true;
+        }
+        internal static bool SendToBackground(IntPtr window) {
+            const int minimizeAndActivateNextWindow=6;
+            return GetForegroundWindow()==window&&ShowWindowAsync(window,minimizeAndActivateNextWindow);
+        }
+        internal static bool CanHandOffForeground(IntPtr actual,IntPtr expected) {
+            return expected!=IntPtr.Zero && actual==expected;
+        }
+        internal static bool FrontFrom(IntPtr window,IntPtr expectedForeground) {
+            return CanHandOffForeground(GetForegroundWindow(),expectedForeground) && Front(window);
+        }
         public static bool Front(IntPtr window,bool assist=false) {
+            return Front(window,assist,"雷神");
+        }
+        internal static bool Front(IntPtr window,bool assist,string name) {
             if(IsIconic(window))ShowWindowAsync(window,9);
             IntPtr before=GetForegroundWindow();
             bool accepted=SetForegroundWindow(window);
@@ -116,16 +147,31 @@ namespace GameBoost.Visual {
                     uint sent=SendInput(2,alt,Marshal.SizeOf(typeof(Input)));
                     if(sent==1)SendInput(1,new[]{alt[1]},Marshal.SizeOf(typeof(Input)));
                     accepted=SetForegroundWindow(window);
-                    RunLog.Write("雷神前台激活重试：Alt 事件 "+sent+"/2；切窗返回="+accepted+"。");
+                    RunLog.Write(name+"前台激活重试：Alt 事件 "+sent+"/2；切窗返回="+accepted+"。");
                 }
             }
-            if(assist)RunLog.Write("雷神切窗核对：原窗口="+before+"；目标="+window+"；当前="+GetForegroundWindow()+"；返回="+accepted+"。");
+            if(assist)RunLog.Write(name+"切窗核对：原窗口="+before+"；目标="+window+"；当前="+GetForegroundWindow()+"；返回="+accepted+"。");
             return GetForegroundWindow()==window;
+        }
+        [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+        [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
+        internal static IntPtr UsePerMonitorCoordinates() {
+            try { return SetThreadDpiAwarenessContext(new IntPtr(-3)); }
+            catch(EntryPointNotFoundException) { return IntPtr.Zero; }
+        }
+        internal static void RestoreDpiContext(IntPtr previous) {
+            if(previous!=IntPtr.Zero)SetThreadDpiAwarenessContext(previous);
+        }
+        internal static int WindowDpi(IntPtr window) {
+            try {
+                uint dpi=GetDpiForWindow(window);
+                return dpi==0?96:(int)dpi;
+            } catch(EntryPointNotFoundException) { return 96; }
         }
         public static Bitmap Capture(IntPtr window,out Point origin,bool fullWindow=false) {
             if(GetForegroundWindow()!=window)throw new ForegroundUnavailableException("雷神不在前台，已停止，避免点击其他窗口。");
-            Rect r;if(!GetWindowRect(window,out r))throw new InvalidOperationException("无法读取雷神窗口位置。");
-            origin=new Point(r.Left,r.Top);int width=r.Right-r.Left,height=r.Bottom-r.Top;
+            var bounds=WindowBounds(window);
+            origin=bounds.Location;int width=bounds.Width,height=bounds.Height;
             if(!fullWindow)height=Math.Min(height,150);
             if(width<500||width>6000||height<45||height>6000)throw new InvalidOperationException("雷神窗口尺寸异常。");
             var image=new Bitmap(width,height,PixelFormat.Format24bppRgb);
