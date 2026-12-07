@@ -20,7 +20,7 @@ namespace GameBoost {
         int step;
         public string ClientPath { get { return GameLibrary.Normalize(client.Text); } }
         public List<string> LibraryPaths { get { return libraries.Items.Cast<string>().ToList(); } }
-        public List<InstalledGame> SelectedGames { get { return games.CheckedItems.Cast<ListViewItem>().Select(row=>row.Tag).OfType<InstalledGame>().Where(game=>game.GameId>0).ToList(); } }
+        public List<InstalledGame> SelectedGames { get { return games.CheckedItems.Cast<ListViewItem>().Select(row=>row.Tag).OfType<InstalledGame>().Where(game=>game.ReadyToImport).ToList(); } }
         internal IEnumerable<LaunchProfile> SelectedProfiles {
             get { return games.CheckedItems.Cast<ListViewItem>().Select(row=>row.Tag).OfType<LaunchProfile>().Concat(SelectedGames.Select(GameLibrary.Profile)); }
         }
@@ -81,10 +81,8 @@ namespace GameBoost {
             scanActions.Controls.AddRange(new Control[]{scan,manualGame});
             scanStatus=Theme.Label("从已选目录查找游戏。",10,false);scanStatus.Dock=DockStyle.Bottom;scanStatus.Height=34;scanStatus.AccessibleName="向导游戏扫描状态";
             games=new ListView{Dock=DockStyle.Fill,View=View.Details,CheckBoxes=true,FullRowSelect=true,HideSelection=false,ShowItemToolTips=true,AccessibleName="向导扫描发现的游戏"};
-            Theme.StyleResults(games);
-            games.Columns.Add("游戏",190);games.Columns.Add("平台",65);games.Columns.Add("安装位置",350);
-            games.Resize+=(s,e)=>{if(games.ClientSize.Width<100)return;games.Columns[0].Width=games.ClientSize.Width/3;games.Columns[1].Width=TextRenderer.MeasureText("Steam",games.Font).Width+16;games.Columns[2].Width=Math.Max(80,games.ClientSize.Width-games.Columns[0].Width-games.Columns[1].Width-4);};
-            games.ItemCheck+=(s,e)=>{var game=games.Items[e.Index].Tag as InstalledGame;if(game!=null&&game.GameId<=0)e.NewValue=CheckState.Unchecked;};
+            Theme.ConfigureGameResults(games,g=>g.NeedsProcess,UpdateScanStatus);
+            games.ItemCheck+=(s,e)=>{var game=games.Items[e.Index].Tag as InstalledGame;if(game!=null&&!game.ReadyToImport)e.NewValue=CheckState.Unchecked;};
             scanPage.Controls.Add(games);scanPage.Controls.Add(scanActions);scanPage.Controls.Add(scanStatus);
             Controls.Add(body);Controls.Add(error);Controls.Add(footer);Controls.Add(header);
             FormClosing+=(s,e)=>cancellation.Cancel();FormClosed+=(s,e)=>cancellation.Dispose();
@@ -138,7 +136,8 @@ namespace GameBoost {
                 return scanned!=null?scanned.GameId==profile.GameId:((LaunchProfile)item.Tag).GameId==profile.GameId;
             }).ToArray())row.Remove();
             string platform=profile.TargetType=="Steam"?"Steam":profile.TargetType=="Exe"?"本地":"仅加速";
-            var manual=new ListViewItem(new[]{profile.Name,platform,profile.WorkingDirectory}){Tag=profile,Checked=true};
+            var manual=new ListViewItem(new[]{profile.Name,platform,profile.WorkingDirectory,
+                String.IsNullOrWhiteSpace(profile.ProcessName)?"未填写":profile.ProcessName}){Tag=profile,Checked=true};
             games.Items.Insert(0,manual);
             scanStatus.Text="已手动选择「"+profile.Name+"」。";
         }
@@ -164,12 +163,19 @@ namespace GameBoost {
                 var manualIds=new HashSet<int>(games.Items.Cast<ListViewItem>().Select(row=>row.Tag).OfType<LaunchProfile>().Select(profile=>profile.GameId));
                 foreach(var game in found.Where(game=>!manualIds.Contains(game.GameId))) {
                     var row=new ListViewItem(game.Name+(game.GameId<=0?"（未匹配雷神目录）":"")){Tag=game,ToolTipText=game.Name+"\n"+game.Folder};
-                    row.SubItems.Add(game.Platform);row.SubItems.Add(game.Folder);if(game.GameId<=0)row.ForeColor=Theme.Muted;games.Items.Add(row);
+                    row.SubItems.Add(game.Platform);row.SubItems.Add(game.Folder);Theme.SetScanProcess(row,game.NeedsProcess);
+                    if(game.GameId<=0)row.ForeColor=Theme.Muted;games.Items.Add(row);
                 }
-                scanStatus.Text="发现 "+found.Count+" 款游戏，匹配雷神目录 "+found.Count(g=>g.GameId>0)+" 款。";
+                UpdateScanStatus();
             }catch(OperationCanceledException){}
             catch(Exception e){if(!IsDisposed&&!Disposing)error.Text="扫描未完成："+e.Message;}
             finally{if(!IsDisposed&&!Disposing)scan.Enabled=manualGame.Enabled=back.Enabled=next.Enabled=true;}
+        }
+        void UpdateScanStatus() {
+            var scanned=games.Items.Cast<ListViewItem>().Select(row=>row.Tag).OfType<InstalledGame>().ToList();
+            int missing=scanned.Count(game=>game.NeedsProcess);
+            scanStatus.Text="发现 "+scanned.Count+" 款游戏，"+scanned.Count(game=>game.ReadyToImport)+" 款可添加。"+
+                (missing>0?missing+" 款需手动添加游戏进程。":"");
         }
     }
 }

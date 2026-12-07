@@ -13,7 +13,7 @@ namespace GameBoost {
         readonly ListView games;
         readonly Panel pathBox;
         readonly Button scan,save,detectLibraries;
-        readonly Label status;
+        readonly Label status,hint;
         readonly List<GameRecord> catalog;
         readonly List<LaunchProfile> profiles;
         readonly CancellationTokenSource cancellation=new CancellationTokenSource();
@@ -37,7 +37,7 @@ namespace GameBoost {
                 if(paths.SelectedIndex<0)return;
                 paths.Items.RemoveAt(paths.SelectedIndex);
                 games.Items.Clear();
-                save.Text="保存目录";
+                hint.Text="";
                 status.Text="目录已移除，可以重新扫描。";
             };
             var pathActions=new TableLayoutPanel{Dock=DockStyle.Right,Width=104,ColumnCount=1,RowCount=2,Padding=new Padding(8,0,0,0),Margin=Padding.Empty};
@@ -50,20 +50,25 @@ namespace GameBoost {
             detectLibraries=Theme.Button("查找 Steam 库",false);detectLibraries.Width=120;detectLibraries.Click+=(s,e)=>DetectLibraries();
             actions.Padding=new Padding(0,8,0,0);
             actions.Controls.Add(Theme.ButtonGroup(DockStyle.Right,detectLibraries,scan));
-            var hint=Theme.Label("勾选扫描结果，确认后加入“我的游戏”。",9,false);hint.Dock=DockStyle.Fill;hint.Padding=new Padding(4,0,0,0);
+            hint=Theme.Label("",9,false);hint.Dock=DockStyle.Fill;hint.Padding=new Padding(4,0,0,0);
             status=Theme.Label("只扫描已添加的游戏库目录。",9,false);status.Dock=DockStyle.Fill;status.AccessibleName="扫描结果状态";
             games=new ListView{Dock=DockStyle.Fill,View=View.Details,CheckBoxes=true,FullRowSelect=true,HideSelection=false,ShowItemToolTips=true,AccessibleName="扫描发现的游戏"};
-            Theme.StyleResults(games);
-            games.Columns.Add("游戏",195);games.Columns.Add("平台",65);games.Columns.Add("安装位置",350);
-            games.Resize+=(s,e)=>{if(games.ClientSize.Width<100)return;games.Columns[0].Width=games.ClientSize.Width/3;games.Columns[1].Width=TextRenderer.MeasureText("Steam",games.Font).Width+16;games.Columns[2].Width=Math.Max(80,games.ClientSize.Width-games.Columns[0].Width-games.Columns[1].Width-4);};
+            Theme.ConfigureGameResults(games,NeedsProcess,UpdateResults);
             games.ItemCheck+=(s,e)=>{
                 if(!CanAdd(games.Items[e.Index].Tag as InstalledGame))e.NewValue=CheckState.Unchecked;
             };
-            games.ItemChecked+=(s,e)=>save.Text=games.CheckedItems.Count>0?"添加所选游戏":"保存目录";
             layout.Controls.Add(heading,0,0);layout.Controls.Add(pathBox,0,1);layout.Controls.Add(status,0,2);layout.Controls.Add(games,0,3);layout.RowStyles.Add(new RowStyle(SizeType.Absolute,28));layout.Controls.Add(hint,0,4);layout.RowStyles.Add(new RowStyle(SizeType.Absolute,52));layout.Controls.Add(actions,0,5);Controls.Add(layout);
             ResumeLayout(true);
         }
-        bool CanAdd(InstalledGame game) { return game!=null&&game.GameId>0&&!GameLibrary.AlreadyAdded(game,profiles); }
+        bool CanAdd(InstalledGame game) { return game!=null&&game.ReadyToImport&&!GameLibrary.AlreadyAdded(game,profiles); }
+        bool NeedsProcess(InstalledGame game) { return game.NeedsProcess&&!GameLibrary.AlreadyAdded(game,profiles); }
+        void UpdateResults() {
+            var scanned=games.Items.Cast<ListViewItem>().Select(row=>(InstalledGame)row.Tag).ToList();
+            int missing=scanned.Count(NeedsProcess);
+            int added=scanned.Count(g=>GameLibrary.AlreadyAdded(g,profiles));
+            status.Text="发现 "+scanned.Count+" 款游戏，"+scanned.Count(CanAdd)+" 款可添加，"+added+" 款已添加。";
+            hint.Text=missing>0?missing+" 款缺少进程。请点击「手动添加游戏进程」选择 EXE。":"勾选扫描结果，确认后加入“我的游戏”。";
+        }
         protected override void Dispose(bool disposing) {
             if(disposing&&!IsDisposed) {
                 cancellation.Cancel();
@@ -83,24 +88,26 @@ namespace GameBoost {
             var locations=LibraryPaths;
             if(locations.Count==0){status.Text="请先添加游戏库目录。";return;}
             scan.Enabled=save.Enabled=pathBox.Enabled=detectLibraries.Enabled=false;
-            status.Text="正在扫描游戏库…";games.Items.Clear();save.Text="保存目录";
+            status.Text="正在扫描游戏库…";games.Items.Clear();hint.Text="";
             try {
                 var token=cancellation.Token;
                 var found=await Task.Run(()=>GameLibrary.Scan(locations,catalog,token),token);
                 if(IsDisposed||Disposing)return;
-                int available=0,added=0;
                 foreach(var game in found) {
                     string suffix="";
-                    if(game.GameId<=0)suffix="（未匹配加速器游戏库）";
-                    else if(GameLibrary.AlreadyAdded(game,profiles)){suffix="（已添加）";added++;}
-                    else available++;
+                    var saved=GameLibrary.SavedProfile(game,profiles);
+                    if(saved!=null) {
+                        suffix="（已添加）";
+                        if(!String.IsNullOrWhiteSpace(saved.ProcessName))game.ProcessName=saved.ProcessName;
+                    } else if(game.GameId<=0)suffix="（未匹配加速器游戏库）";
                     var row=new ListViewItem(game.Name+suffix){Tag=game,ToolTipText=game.Name+"\n"+game.Folder};
                     row.SubItems.Add(game.Platform);
                     row.SubItems.Add(game.Folder);
+                    Theme.SetScanProcess(row,NeedsProcess(game));
                     if(suffix!="")row.ForeColor=Theme.Muted;
                     games.Items.Add(row);
                 }
-                status.Text="发现 "+found.Count+" 款游戏，"+available+" 款可添加，"+added+" 款已添加。";
+                UpdateResults();
             }catch(OperationCanceledException){}
             catch(Exception e){if(!IsDisposed)status.Text="扫描未完成："+e.Message;}
             finally{if(!IsDisposed&&!Disposing)scan.Enabled=save.Enabled=pathBox.Enabled=detectLibraries.Enabled=true;}

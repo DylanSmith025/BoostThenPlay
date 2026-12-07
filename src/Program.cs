@@ -92,7 +92,7 @@ namespace GameBoost {
             if(args.Length==2&&(args[0]==StartupUpdate.ApplyArgument||args[0]=="--accelerate"))return false;
             return !IsWatchRequest(args);
         }
-        static bool IsWatchRequest(string[] args) { return args.Length>=2&&args.Length<=4&&args[0]=="--watch"; }
+        static bool IsWatchRequest(string[] args) { return args.Length>=2&&args.Length<=5&&(args[0]=="--watch"||args[0]==GameExitSupervisor.OptionalWatchArgument); }
         internal static bool HasRunAsAdminLayer(string value) {
             return value!=null&&Regex.IsMatch(value,@"(?:^|[\s~])RUNASADMIN(?:\s|$)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
         }
@@ -150,9 +150,14 @@ namespace GameBoost {
                     Guid readyId=Guid.Empty;
                     if(args.Length>=3 && (!Int32.TryParse(args[2],out launchingPid) || launchingPid<=0))
                         throw new ArgumentException("退出监控启动参数无效。");
-                    if(args.Length==4 && (!Guid.TryParseExact(args[3],"N",out readyId) || readyId==Guid.Empty))
+                    if(args.Length>=4 && (!Guid.TryParseExact(args[3],"N",out readyId) || readyId==Guid.Empty))
                         throw new ArgumentException("退出监控就绪参数无效。");
-                    return GameExitSupervisor.Run(store,settings,watched,launchingPid,readyId);
+                    if(args.Length==5) {
+                        int activeId;
+                        if(!Int32.TryParse(args[4],out activeId)||activeId<=0)throw new ArgumentException("退出监控游戏 ID 无效。");
+                        watched.GameId=activeId;
+                    }
+                    return GameExitSupervisor.Run(store,settings,watched,launchingPid,readyId,expectGame:args[0]=="--watch");
                 }
                 if(args.Length<2 || !(new[]{"--steam","--accelerate","--launch"}).Contains(args[0])) throw new ArgumentException("启动参数无效。直接打开程序即可管理游戏配置。");
                 var profile=settings.Profiles.FirstOrDefault(p=>p.Id==args[1]);
@@ -206,9 +211,9 @@ namespace GameBoost {
                 // Closing ads brings LeiGod to the foreground and can interrupt Steam Remote Play.
                 bool closeAds=mode!="--steam" && settings.CloseLeiGodAds;
                 IntPtr adOwner=AdActivationOwner(mode,closeAds,Handle);
-                await new LeigodProvider().AccelerateAsync(profile.GameId,settings.ClientPath,settings.TimeoutSeconds,progress,cancel.Token,closeAds,adOwner);
+                int activeId=await new LeigodProvider().AccelerateAsync(profile.GameId,settings.ClientPath,settings.TimeoutSeconds,progress,cancel.Token,closeAds,adOwner);
                 cancel.Token.ThrowIfCancellationRequested();
-                await GameExitSupervisor.PrepareAsync(this,profile,cancel.Token);
+                await GameExitSupervisor.PrepareAsync(this,profile,activeId,cancel.Token,expectGame:mode!="--launch"||profile.TargetType!="None",steamLaunch:mode=="--steam");
                 cancel.Token.ThrowIfCancellationRequested();
                 if(mode=="--steam") {
                     state.Text="正在启动游戏…";
@@ -216,7 +221,12 @@ namespace GameBoost {
                         Hide();
                         RunLog.Write("加速成功，已执行 Steam 游戏启动命令。");
                         Task focus=Task.Run(()=>GameLaunch.FocusSteamGame(profile,original[0]));
-                        if(process!=null) { await Task.Run(()=>process.WaitForExit()); resultCode=process.ExitCode; }
+                        if(process!=null) {
+                            RunLog.Write("等待 Steam 游戏启动进程退出，PID="+process.Id+"。");
+                            await Task.Run(()=>process.WaitForExit());
+                            resultCode=process.ExitCode;
+                            RunLog.Write("Steam 游戏启动进程已退出，PID="+process.Id+"，退出码="+resultCode+"。");
+                        }
                         await focus;
                     }
                 } else if(mode=="--launch") { GameLaunch.StartProfile(profile); RunLog.Write("游戏启动请求已发送，尚未确认游戏进程。"); }

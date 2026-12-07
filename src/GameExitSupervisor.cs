@@ -2,6 +2,7 @@
 using System.IO;
 using System.Linq;
 using System.Diagnostics;
+using System.Management;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Collections.Generic;
@@ -51,12 +52,13 @@ namespace GameBoost {
             foreach(string name in names) try { var processes=Process.GetProcessesByName(name); try { if(processes.Length>0) return true; } finally { foreach(var p in processes) p.Dispose(); } } catch {}
             return false;
         }
-        internal static async Task<bool> PrepareAsync(Form owner,LaunchProfile profile,CancellationToken cancellation) {
+        internal const string OptionalWatchArgument="--watch-optional";
+        internal static async Task<bool> PrepareAsync(Form owner,LaunchProfile profile,int activeId,CancellationToken cancellation,bool expectGame=true,bool steamLaunch=false) {
             if(!profile.PauseTimeOnExit)return false;
             string reason;
             try {
                 if(Names(profile).Length==0)reason="未配置游戏进程。";
-                else if(await Task.Run(()=>StartAndWait(profile,cancellation),cancellation))return true;
+                else if(await Task.Run(()=>StartAndWait(profile,activeId,cancellation,expectGame,steamLaunch),cancellation))return true;
                 else reason="未收到退出监控的就绪确认。";
             } catch(OperationCanceledException) { throw; }
             catch(Exception e) {
@@ -70,18 +72,37 @@ namespace GameBoost {
             return false;
         }
         static string ReadyEventName(Guid id) { return @"Local\GameBoostLauncher.WatchReady."+id.ToString("N"); }
-        static bool StartAndWait(LaunchProfile profile,CancellationToken cancellation) {
+        static Process StartSteamWatcher(string arguments) {
+            // Steam can terminate its launcher's descendants when the player presses Stop.
+            // Ask local Windows management to start only the monitor, in this user's desktop.
+            using(var processClass=new ManagementClass("Win32_Process"))
+            using(var startupClass=new ManagementClass("Win32_ProcessStartup"))
+            using(var startup=startupClass.CreateInstance())
+            using(var input=processClass.GetMethodParameters("Create")) {
+                startup["WinstationDesktop"]=@"WinSta0\Default";
+                input["ProcessStartupInformation"]=startup;
+                input["CommandLine"]=WinArguments.Quote(Program.Executable)+" "+arguments;
+                input["CurrentDirectory"]=AppDomain.CurrentDomain.BaseDirectory;
+                using(var output=processClass.InvokeMethod("Create",input,null)) {
+                    uint code=Convert.ToUInt32(output["ReturnValue"]);
+                    if(code!=0)throw new InvalidOperationException("Windows 未能启动独立 Steam 退出监控，错误码 "+code+"。");
+                    return Process.GetProcessById(Convert.ToInt32(output["ProcessId"]));
+                }
+            }
+        }
+        static bool StartAndWait(LaunchProfile profile,int activeId,CancellationToken cancellation,bool expectGame,bool steamLaunch) {
             cancellation.ThrowIfCancellationRequested();
             var id=Guid.NewGuid();
             string processId;
             using(var current=Process.GetCurrentProcess())processId=current.Id.ToString();
-            string args=WinArguments.Join(new[]{"--watch",profile.Id,processId,id.ToString("N")});
+            string args=WinArguments.Join(new[]{expectGame?"--watch":OptionalWatchArgument,profile.Id,processId,id.ToString("N"),activeId.ToString()});
             using(var ready=new EventWaitHandle(false,EventResetMode.ManualReset,ReadyEventName(id)))
-            using(var worker=Process.Start(new ProcessStartInfo(Program.Executable,args) { UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory })) {
+            using(var worker=steamLaunch?StartSteamWatcher(args):Process.Start(new ProcessStartInfo(Program.Executable,args) { UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory })) {
                 if(worker==null)return false;
                 bool confirmed=false;
                 try {
                     confirmed=WaitForReady(ready,()=>worker.HasExited,cancellation,WatchReadyTimeoutMs);
+                    if(confirmed&&steamLaunch)RunLog.Write("独立 Steam 退出监控已就绪，PID="+worker.Id+"。");
                     return confirmed;
                 } finally {
                     if(!confirmed)try {
@@ -150,12 +171,28 @@ namespace GameBoost {
             RunLog.Write(text);
             try { Directory.CreateDirectory(notices); File.WriteAllText(Path.Combine(notices,DateTime.UtcNow.Ticks+".json"),Json.New().Serialize(new Dictionary<string,object>{{"text",text},{"error",failed}})); } catch {}
         }
-        public static int Run(SettingsStore store,LauncherSettings settings,LaunchProfile profile,int launchingPid=0,Guid readyId=default(Guid)) {
+        internal static string StopEventName(int pid) { return @"Local\GameBoostLauncher.WatchStop."+pid; }
+        internal static void NotifyManualPause(string leaseDirectory=null) {
+            try {
+                string folder=leaseDirectory??leases;
+                if(!Directory.Exists(folder))return;
+                foreach(string file in Directory.GetFiles(folder,"*.json")) {
+                    int pid;
+                    if(!Int32.TryParse(Path.GetFileNameWithoutExtension(file),out pid))continue;
+                    EventWaitHandle signal;
+                    if(EventWaitHandle.TryOpenExisting(StopEventName(pid),out signal))using(signal)signal.Set();
+                }
+            } catch(Exception e) { RunLog.Write("手动暂停已确认，但未能通知退出监控："+e.Message); }
+        }
+        public static int Run(SettingsStore store,LauncherSettings settings,LaunchProfile profile,int launchingPid=0,Guid readyId=default(Guid),bool expectGame=true) {
             if(!profile.PauseTimeOnExit || Names(profile).Length==0) return 0;
             string clientPath=settings.ClientPath;
             bool initialized=false;
+            EventWaitHandle stopped=null;
             try {
                 using(new TotalTimeGuard()) {
+                    using(var current=Process.GetCurrentProcess())
+                        stopped=new EventWaitHandle(false,EventResetMode.ManualReset,StopEventName(current.Id));
                     AddLease(profile.GameId,false);
                     if(launchingPid>0) File.Delete(Path.Combine(leases,launchingPid+"."+profile.GameId+".intent.json"));
                     if(readyId!=Guid.Empty)using(var ready=EventWaitHandle.OpenExisting(ReadyEventName(readyId)))ready.Set();
@@ -164,6 +201,7 @@ namespace GameBoost {
                 var state=new GameExitState(TimeSpan.FromSeconds(ExitConfirmationSeconds)); var names=Names(profile); DateTime deadline=DateTime.UtcNow.AddSeconds(ProcessDetectionSeconds);
                 RunLog.Write("后台检测游戏退出："+profile.Name);
                 while(true) {
+                    if(stopped.WaitOne(0))return 0;
                     bool alive=Running(names);
                     if(alive && !state.Seen) {
                         AddLease(profile.GameId,true);
@@ -171,6 +209,7 @@ namespace GameBoost {
                     }
                     if(state.Observe(alive,DateTime.UtcNow)) {
                         try { using(new TotalTimeGuard()) {
+                            if(stopped.WaitOne(0))return 0;
                             RemoveLease();
                             var latest=store.Load(); var current=latest.Profiles.FirstOrDefault(p=>p.Id==profile.Id);
                             clientPath=latest.ClientPath;
@@ -196,12 +235,13 @@ namespace GameBoost {
                         }
                     }
                     if(!state.Seen && DateTime.UtcNow>deadline) {
+                        if(!expectGame||stopped.WaitOne(0))return 0;
                         string message="在 "+ProcessDetectionSeconds+" 秒内未检测到「"+profile.Name+"」的游戏进程。请检查配置中的进程名，本次退出游戏后请手动暂停雷神时长。";
                         Notice(message,true);
                         LauncherAlert.ShowTimed(null,"未检测到游戏进程",message);
                         return 0;
                     }
-                    Thread.Sleep(state.Seen?250:900);
+                    if(stopped.WaitOne(state.Seen?250:900))return 0;
                 }
             } catch(OperationCanceledException e) {
                 Notice(e.Message,false);return 0;
@@ -212,7 +252,7 @@ namespace GameBoost {
                 PauseFailureDialog.ShowFailure(null,clientPath,autoCloseMs:5000);
                 return 1;
             }
-            finally { try {using(new TotalTimeGuard()) RemoveLease();}catch{RemoveLease();} }
+            finally { try {using(new TotalTimeGuard()) RemoveLease();}catch{RemoveLease();} if(stopped!=null)stopped.Dispose(); }
         }
         public static string[] ReadNotices() {
             if(!Directory.Exists(notices)) return new string[0]; var messages=new List<string>();

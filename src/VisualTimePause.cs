@@ -19,7 +19,11 @@ namespace GameBoost {
             }
         }
         internal static string RunManual(string clientPath,Action<string> report,CancellationToken cancellation,bool closeAds) {
-            using(new TotalTimeGuard(cancellation))return Run(clientPath,report,cancellation,closeAds:closeAds);
+            using(new TotalTimeGuard(cancellation)) {
+                string result=Run(clientPath,report,cancellation,closeAds:closeAds);
+                GameExitSupervisor.NotifyManualPause();
+                return result;
+            }
         }
         static void Wait(int milliseconds,CancellationToken cancellation) {
             if(cancellation.WaitHandle.WaitOne(milliseconds))cancellation.ThrowIfCancellationRequested();

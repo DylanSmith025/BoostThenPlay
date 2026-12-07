@@ -98,13 +98,28 @@ namespace GameBoost {
         public Task AccelerateAsync(int gameId,string clientPath,int timeout,IProgress<string> progress,CancellationToken cancellation,bool closeAds=false) {
             return AccelerateAsync(gameId,clientPath,timeout,progress,cancellation,closeAds,IntPtr.Zero);
         }
-        internal Task AccelerateAsync(int gameId,string clientPath,int timeout,IProgress<string> progress,CancellationToken cancellation,
+        internal Task<int> AccelerateAsync(int gameId,string clientPath,int timeout,IProgress<string> progress,CancellationToken cancellation,
             bool closeAds,IntPtr adOwner) {
-            return Task.Run(()=>Accelerate(gameId,clientPath,timeout,progress,cancellation,closeAds,adOwner),cancellation);
+            return Task.Run(()=>{
+                int activeId=Catalog.ResolveGameId(clientPath,gameId);
+                if(activeId!=gameId)Report(progress,"已按雷神当前地区匹配游戏 ID："+gameId+" → "+activeId);
+                cancellation.ThrowIfCancellationRequested();
+                Accelerate(activeId,clientPath,timeout,progress,cancellation,closeAds,adOwner);
+                return activeId;
+            },cancellation);
         }
         static void Report(IProgress<string> progress,string text) { if(progress!=null) progress.Report(text); }
         static void Invoke(string client,string uri,bool showWindow=false) { using(Process.Start(new ProcessStartInfo(client,uri) { UseShellExecute=true,WorkingDirectory=Path.GetDirectoryName(client),WindowStyle=showWindow?ProcessWindowStyle.Normal:ProcessWindowStyle.Hidden })) {} }
         internal static void OpenHome(string client,bool showWindow=false) { Invoke(client,"leigod://open/jump?path=home",showWindow); }
+        internal static string GameDetailUri(int gameId) {
+            if(gameId<=0)throw new InvalidOperationException("请先选择一款游戏。");
+            return "leigod://open/jump?path=gameDetail/"+gameId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        internal static void OpenGameDetail(string client,int gameId) {
+            if(!File.Exists(client)||!String.Equals(Path.GetFileName(client),"leigod.exe",StringComparison.OrdinalIgnoreCase))
+                throw new FileNotFoundException("没有找到雷神，请在设置中选择 leigod.exe。");
+            Invoke(client,GameDetailUri(gameId),true);
+        }
         static void Pause(int milliseconds,CancellationToken cancellation) { if(cancellation.WaitHandle.WaitOne(milliseconds)) cancellation.ThrowIfCancellationRequested(); }
         static bool CloseAd(IProgress<string> progress,CancellationToken cancellation,IntPtr adOwner) {
             IntPtr window;
@@ -146,7 +161,7 @@ namespace GameBoost {
                     Pause(1500,cancellation);
                     bool checkAdAgain=closeAds && !CloseAd(progress,cancellation,adOwner);
                     var socketTail=new LeiGodLogTail(logs,"socket-",DateTime.Now);
-                    Report(progress,"正在连接加速线路…"); Invoke(clientPath,"leigod://open/jump?path=gameDetail/"+gameId+"&auto_speed=1");
+                    Report(progress,"正在连接加速线路…"); Invoke(clientPath,GameDetailUri(gameId)+"&auto_speed=1");
                     var nextAdCheck=DateTime.UtcNow.AddMilliseconds(650);
                     while(DateTime.UtcNow<deadline) {
                         cancellation.ThrowIfCancellationRequested();

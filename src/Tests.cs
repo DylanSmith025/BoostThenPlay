@@ -261,7 +261,20 @@ namespace GameBoost {
                 var steam=LaunchCommands.SteamOption("C:\\Tool Folder\\Launcher.exe","abc");
                 Check(steam.StartsWith("\"C:\\Tool Folder\\Launcher.exe\" --steam abc -- ") && steam.EndsWith("%command%"),"Steam wraps original executable directly, no cmd.exe lookup");
                 Check(Catalog.SteamId("steam://rungameid/553850")=="553850" && Catalog.SteamId("steam://rungameid/553850 & evil")=="","catalog cannot inject a command");
-                string folder=Path.Combine(Path.GetTempPath(),"gameboost-test-"+Guid.NewGuid().ToString("N")); Directory.CreateDirectory(folder);
+                string folder=Path.Combine(Path.GetTempPath(),"btp-"+Guid.NewGuid().ToString("N").Substring(0,16)); Directory.CreateDirectory(folder);
+                Check(!Program.RequiresCompatibilitySetting(new[]{GameExitSupervisor.OptionalWatchArgument,"profile-id","1",Guid.NewGuid().ToString("N")}),
+                    "accelerate-only monitoring accepts inherited elevation");
+                using(var testProcess=System.Diagnostics.Process.GetCurrentProcess())
+                using(var stopped=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,GameExitSupervisor.StopEventName(testProcess.Id))) {
+                    string registered=Path.Combine(folder,testProcess.Id+".json");
+                    File.WriteAllText(registered,"{}");
+                    GameExitSupervisor.NotifyManualPause(folder);
+                    Check(stopped.WaitOne(0),"confirmed manual pause signals an existing watcher");
+                    File.Delete(registered);
+                    stopped.Reset();
+                    GameExitSupervisor.NotifyManualPause(folder);
+                    Check(!stopped.WaitOne(0),"manual pause does not signal an unregistered watcher");
+                }
                 var cleanupOnStartup=update.GetMethod("CleanupOnStartup",BindingFlags.Static|BindingFlags.NonPublic);
                 Check(cleanupOnStartup!=null,"startup has an update stage cleanup path");
                 string installExe=Path.Combine(folder,"BoostThenPlay.exe");
@@ -356,6 +369,58 @@ namespace GameBoost {
                 Check(installed[0].Executable==Path.Combine(install,"bin","helldivers2.exe"),"known real game process is found inside installation directory");
                 var imported=GameLibrary.Profile(installed[0]);
                 Check(imported.TargetType=="Steam" && imported.PauseTimeOnExit && imported.ProcessName=="helldivers2.exe","scan import preserves Steam launch and verified process metadata");
+                string projectBin=Directory.CreateDirectory(Path.Combine(install,"Project","Binaries","Win64")).FullName;
+                File.WriteAllText(Path.Combine(projectBin,"Project-Win64-Shipping.exe"),"fixture");
+                var withoutNames=new GameRecord{Id=4120,Title="绝地潜兵2",SteamAppId="553850"};
+                var detected=GameLibrary.Scan(new[]{library},new List<GameRecord>{withoutNames},System.Threading.CancellationToken.None).Single();
+                Check(detected.ProcessName=="Project-Win64-Shipping.exe","Steam import infers a unique packaged game client when catalog process metadata is missing");
+                string fixtureLauncher=Path.Combine(install,"GameLauncher.exe");File.WriteAllText(fixtureLauncher,"fixture");
+                Check(GameLibrary.DetectProcess("",fixtureLauncher,new string[0])=="",
+                    "running detection leaves an inactive game unrecognized");
+                var unityRoot=Directory.CreateDirectory(Path.Combine(folder,"Probably Stolen")).FullName;
+                File.WriteAllText(Path.Combine(unityRoot,"Probably Stolen.exe"),"fixture");
+                var toolsDir=Directory.CreateDirectory(Path.Combine(unityRoot,"tools")).FullName;
+                File.WriteAllText(Path.Combine(toolsDir,"UnityCrashHandler64.exe"),"fixture");
+                var choices=GameLibrary.ProcessFiles(unityRoot,System.Threading.CancellationToken.None);
+                Check(choices.Select(Path.GetFileName).SequenceEqual(new[]{"Probably Stolen.exe","UnityCrashHandler64.exe"})
+                    &&GameLibrary.ProcessRole(choices[1])=="崩溃报告工具","manual selection includes nested EXEs and sorts crash tools after game candidates");
+                var longName="UbisoftConnectInstaller-for-Steam-Win64.exe";
+                File.WriteAllText(Path.Combine(toolsDir,longName),"fixture");
+                using(var picker=new ProcessFileDialog(()=>unityRoot)) {
+                    picker.Scale(new System.Drawing.SizeF(168/picker.CurrentAutoScaleDimensions.Width,168/picker.CurrentAutoScaleDimensions.Height));
+                    picker.PerformLayout();
+                    var list=picker.Controls.OfType<ListView>().Single();
+                    var handle=list.Handle;
+                    var load=(Task)typeof(ProcessFileDialog).GetMethod("LoadDirectory",BindingFlags.Instance|BindingFlags.NonPublic)
+                        .Invoke(picker,new object[]{new Func<string>(()=>unityRoot)});
+                    var wait=System.Diagnostics.Stopwatch.StartNew();
+                    while(!load.IsCompleted&&wait.ElapsedMilliseconds<5000){Application.DoEvents();System.Threading.Thread.Sleep(5);}
+                    if(!load.IsCompleted)throw new TimeoutException("Process picker fixture timed out.");
+                    load.GetAwaiter().GetResult();
+                    Check(list.Items.Count==3&&list.Columns[0].Width>=TextRenderer.MeasureText(longName,list.Font).Width
+                        &&list.Columns[2].Width>=TextRenderer.MeasureText("启动或维护工具",list.Font).Width,
+                        "process picker fits the longest executable name and role");
+                    int oldPath=list.Columns[1].Width;picker.Width+=96;picker.PerformLayout();
+                    Check(list.Columns[1].Width==oldPath+96&&Math.Abs(list.Columns.Cast<ColumnHeader>().Sum(c=>c.Width)-list.ClientSize.Width)<=2,
+                        "resizing the process picker gives the remaining width to the relative path");
+                    var footer=picker.Controls.OfType<TableLayoutPanel>().Single();
+                    var buttons=footer.Controls.OfType<Button>().ToList();
+                    Check(buttons.Count==4&&picker.ClientRectangle.Contains(footer.Bounds)&&buttons.All(b=>footer.ClientRectangle.Contains(b.Bounds)&&b.Bottom<footer.ClientSize.Height),
+                        "all four picker buttons have bottom clearance at simulated 175 percent");
+                }
+                File.WriteAllText(Path.Combine(projectBin,"Alternate-Win64-Shipping.exe"),"fixture");
+                Check(GameLibrary.ShippingExecutable(install)==null,"ambiguous client executables require manual identification");
+                var ambiguous=GameLibrary.Scan(new[]{library},new List<GameRecord>{withoutNames},System.Threading.CancellationToken.None).Single();
+                bool blocked=false;try{GameLibrary.Profile(ambiguous);}catch(InvalidOperationException){blocked=true;}
+                Check(blocked&&ambiguous.NeedsProcess&&!ambiguous.ReadyToImport,"scanned games cannot be imported before selecting a process");
+                var pendingRow=new ListViewItem(new[]{ambiguous.Name,ambiguous.Platform,ambiguous.Folder}){Tag=ambiguous};
+                Theme.SetScanProcess(pendingRow,true);
+                Check(pendingRow.SubItems[3].Text=="手动添加游戏进程","missing process cell offers manual selection");
+                ambiguous.ProcessName="Project-Win64-Shipping.exe";
+                Theme.SetScanProcess(pendingRow,false);
+                var completed=GameLibrary.Profile(ambiguous);
+                Check(ambiguous.ReadyToImport&&pendingRow.SubItems[3].Text==completed.ProcessName&&completed.PauseTimeOnExit&&completed.TargetType=="Steam"&&completed.SteamAppId=="553850",
+                    "supplying the process unlocks import and retains Steam launch settings");
                 File.WriteAllText(Path.Combine(steamapps,"appmanifest_99.acf"),"\"appid\" \"99\" \"name\" \"Outside\" \"installdir\" \"..\\..\\..\"");
                 Check(GameLibrary.Scan(new[]{library},libraryCatalog,System.Threading.CancellationToken.None).Count==1,"manifest traversal outside common directory is ignored");
                 var local=GameLibrary.Scan(new[]{install},libraryCatalog,System.Threading.CancellationToken.None);
@@ -443,6 +508,16 @@ namespace GameBoost {
                 using(var editor=new GameEditor(new List<GameRecord>{new GameRecord{Id=4120,Title="绝地潜兵2",SteamAppId="553850"}},manual)) {
                     var flags=BindingFlags.NonPublic|BindingFlags.Instance;
                     ((TextBox)typeof(GameEditor).GetField("search",flags).GetValue(editor)).Text="绝地";
+                    var input=(TextBox)typeof(GameEditor).GetField("processNames",flags).GetValue(editor);
+                    var pair=(TableLayoutPanel)input.Parent;
+                    pair.PerformLayout();
+                    var detect=pair.Controls.OfType<Button>().Single(b=>b.Text=="识别运行中游戏");
+                    var choose=pair.Controls.OfType<Button>().Single(b=>b.Text=="手动选择 EXE");
+                    float scale=editor.CurrentAutoScaleDimensions.Height/96f;
+                    Check(detect.Width==(int)Math.Round(141*scale)&&detect.Height==(int)Math.Round(35*scale)&&
+                        Math.Abs(2*input.Top+input.Height-2*detect.Top-detect.Height)<=1&&input.Right<detect.Left
+                        &&choose.Size==detect.Size&&choose.Top==detect.Top&&choose.Left>detect.Right,
+                        "process detection uses launch button dimensions and is centered beside the input");
                     typeof(GameEditor).GetMethod("FilterGames",flags).Invoke(editor,null);
                     Check(((ComboBox)typeof(GameEditor).GetField("target",flags).GetValue(editor)).SelectedIndex==1 && ((TextBox)typeof(GameEditor).GetField("steamId",flags).GetValue(editor)).Text=="999999","filtering same game preserves custom launch configuration");
                 }
@@ -460,10 +535,10 @@ namespace GameBoost {
                     ((System.Threading.Tasks.Task)typeof(LocalGameScanPanel).GetMethod("Scan",setupFlags).Invoke(scanner,null)).GetAwaiter().GetResult();
                     Check(scanner.LibraryPaths.Count==0,"scanning without selected folders does not add automatic library paths");
                 }
-                foreach(var existing in new[]{new LaunchProfile{GameId=4120},new LaunchProfile{GameId=9999,SteamAppId="553850"}}) {
+                foreach(var existing in new[]{new LaunchProfile{GameId=4120},new LaunchProfile{GameId=9999,SteamAppId="553850",ProcessName="My chosen game.exe"}}) {
                     var scanSettings=new LauncherSettings{LibraryPaths=new List<string>{library},Profiles=new List<LaunchProfile>{existing}};
                     using(var scanSave=new Button())
-                    using(var scanner=new LocalGameScanPanel(scanSettings,libraryCatalog,scanSave)) {
+                    using(var scanner=new LocalGameScanPanel(scanSettings,existing.GameId==4120?libraryCatalog:new List<GameRecord>{withoutNames},scanSave)) {
                         var scan=(Task)typeof(LocalGameScanPanel).GetMethod("Scan",setupFlags).Invoke(scanner,null);
                         var deadline=System.Diagnostics.Stopwatch.StartNew();
                         while(!scan.IsCompleted&&deadline.ElapsedMilliseconds<3000) {Application.DoEvents();System.Threading.Thread.Sleep(10);}
@@ -471,6 +546,8 @@ namespace GameBoost {
                         scan.GetAwaiter().GetResult();
                         var results=(ListView)typeof(LocalGameScanPanel).GetField("games",setupFlags).GetValue(scanner);
                         var row=results.Items.Cast<ListViewItem>().Single();
+                        Check(results.Columns[2].Text=="安装位置"&&results.Columns[3].Text=="游戏进程"&&row.SubItems[3].Text==(existing.GameId==4120?installed[0].ProcessName:existing.ProcessName),
+                            "scan results display process names to the right of the install folder");
                         var check=new ItemCheckEventArgs(row.Index,CheckState.Checked,CheckState.Unchecked);
                         typeof(ListView).GetMethod("OnItemCheck",setupFlags).Invoke(results,new object[]{check});
                         Check(row.Text.EndsWith("（已添加）")&&check.NewValue==CheckState.Unchecked&&scanner.SelectedGames.Count==0,
@@ -480,6 +557,35 @@ namespace GameBoost {
                 using(var addGame=new GameEditor(libraryCatalog,null,fresh,scanner=>false))
                 using(var wizardEditor=new GameEditor(libraryCatalog,null))
                 using(var editGame=new GameEditor(libraryCatalog,manual)) {
+                    Check(LeigodProvider.GameDetailUri(12174)=="leigod://open/jump?path=gameDetail/12174",
+                        "region and node selection opens the requested game without auto acceleration");
+                    var localEntry=new GameRecord{Id=12174,Title="深空当铺",Platforms="Steam",SteamAppId="4348910",RegionCodes=new[]{"1"}};
+                    var otherRegion=new GameRecord{Id=12176,Title=localEntry.Title,Platforms="Steam",SteamAppId="4348910",RegionCodes=new[]{"0"}};
+                    var otherPlatform=new GameRecord{Id=12175,Title=localEntry.Title,Platforms="SteamDeck",RegionCodes=new[]{"1"}};
+                    var regional=Catalog.RegionalGames(new[]{localEntry,otherRegion,otherPlatform},"1");
+                    Check(regional.SequenceEqual(new[]{localEntry,otherPlatform})&&localEntry.MatchesId(12176)&&!localEntry.MatchesId(12175),
+                        "same-platform regional duplicates resolve to the active catalog entry and preserve other platforms");
+                    var fallout=new GameRecord{Id=174,Title="辐射76",Platforms="Steam / XGP",SteamAppId="1151340",RegionCodes=new[]{"1"}};
+                    var oldFallout=new GameRecord{Id=7939,Title=fallout.Title,Platforms="Steam",SteamAppId=fallout.SteamAppId,RegionCodes=new[]{"0"}};
+                    var console=new GameRecord{Id=7869,Title=fallout.Title,Platforms="Xbox",RegionCodes=new[]{"1"}};
+                    var falloutGames=Catalog.RegionalGames(new[]{oldFallout,console,fallout},"1");
+                    var enhanced=new GameRecord{Title="GTA5",Platforms="Steam / EPIC",PlatformEdition="PC端全平台(支持增强版)",ShowCatalogId=true,Id=108};
+                    Check(enhanced.Subtitle().Contains("PC端全平台(支持增强版)")&&enhanced.Subtitle().Contains("雷神 ID 108")&&
+                        enhanced.MatchesSearch("GTA5 EPIC")&&!enhanced.MatchesSearch("GTA5 Switch"),
+                        "game search shows and matches catalog platform labels across titles");
+                    Check(falloutGames.Single(g=>g.SteamAppId=="1151340").Id==174&&fallout.MatchesId(7939)&&falloutGames.Contains(console),
+                        "Fallout 76 uses its regional Steam ID even when that entry also supports XGP");
+                    using(var oldGame=new GameEditor(regional,new LaunchProfile{GameId=12176,ProcessName="Custom.exe",SteamAppId="4348910"})) {
+                        var selectedList=(GameListBox)typeof(GameEditor).GetField("games",setupFlags).GetValue(oldGame);
+                        Check(((GameRecord)selectedList.SelectedItem).Id==12174&&((TextBox)typeof(GameEditor).GetField("processNames",setupFlags).GetValue(oldGame)).Text=="Custom.exe",
+                            "an existing profile opens the current region's game detail while retaining its process choice");
+                    }
+                    var regionButton=(Button)editGame.Controls.Find("chooseLeigodRoute",true).Single();
+                    Check(regionButton.Enabled&&addGame.Controls.Find("chooseLeigodRoute",true).Length==0,
+                        "the region and node shortcut is available for the current game in the profile editor");
+                    ((TextBox)typeof(GameEditor).GetField("search",setupFlags).GetValue(editGame)).Text="no matching game";
+                    typeof(GameEditor).GetMethod("FilterGames",setupFlags).Invoke(editGame,null);
+                    Check(!regionButton.Enabled,"a search without a game disables its region and node shortcut");
                     var tabs=addGame.Controls.Find("addGameTabs",true).OfType<TableLayoutPanel>().SingleOrDefault();
                     Check(tabs!=null&&tabs.Dock==DockStyle.Top&&tabs.ColumnCount==2&&tabs.ColumnStyles.Cast<ColumnStyle>().All(col=>col.SizeType==SizeType.Percent&&col.Width==50)&&
                         tabs.Controls.OfType<RadioButton>().Select(tab=>tab.Text).SequenceEqual(new[]{"从加速器搜索","扫描本地游戏"})&&
@@ -490,11 +596,19 @@ namespace GameBoost {
                     var scanner=addGame.Controls.OfType<Panel>().SelectMany(panel=>panel.Controls.OfType<LocalGameScanPanel>()).Single();
                     var searchInput=(TextBox)typeof(GameEditor).GetField("search",setupFlags).GetValue(addGame);
                     var searchSave=addGame.AcceptButton;
+                    var footer=addGame.Controls.OfType<Panel>().Single(panel=>panel.Dock==DockStyle.Bottom);
+                    var buttons=footer.Controls.OfType<FlowLayoutPanel>().Single();
+                    Check(
+                        scanner.Parent.Bottom==footer.Top&&addGame.ClientRectangle.Contains(footer.Bounds)&&
+                        buttons.ClientRectangle.Contains(((Button)searchSave).Bounds),
+                        "the add game window keeps the page and save button above its bottom edge");
                     Check(searchTab.Checked&&Math.Abs(searchTab.Width-localTab.Width)<=1&&scanner.Parent.Top==tabs.Bottom,
                         "accelerator search opens first and the two methods share the area below the tabs");
                     searchInput.Text="测试搜索";
                     localTab.Checked=true;
                     var localSave=addGame.AcceptButton;
+                    Check(((Button)localSave).Text=="添加到我的游戏"&&buttons.ClientRectangle.Contains(((Button)localSave).Bounds),
+                        "the local scan action names the game import and fits its footer");
                     typeof(LocalGameScanPanel).GetMethod("AddPath",setupFlags).Invoke(scanner,new object[]{library,true});
                     var scanResults=(ListView)typeof(LocalGameScanPanel).GetField("games",setupFlags).GetValue(scanner);
                     scanResults.Items.Add(new ListViewItem(installed[0].Name){Tag=installed[0],Checked=true});
@@ -533,7 +647,10 @@ namespace GameBoost {
                     Check((int)wizardType.GetField("step",setupFlags).GetValue(wizard)==2 && wizard.DialogResult!=DialogResult.OK && wizard.LibraryPaths.Single()==library,"adding a selected directory advances to game scanning without finishing setup");
                     var setupGames=(ListView)wizardType.GetField("games",setupFlags).GetValue(wizard);
                     var automatic=new InstalledGame{GameId=manual.GameId,Name="检测结果",Platform="Steam"};
-                    setupGames.Items.Add(new ListViewItem(automatic.Name){Tag=automatic});
+                    var pending=setupGames.Items.Add(new ListViewItem(automatic.Name){Tag=automatic});
+                    var attempt=new ItemCheckEventArgs(pending.Index,CheckState.Checked,CheckState.Unchecked);
+                    typeof(ListView).GetMethod("OnItemCheck",setupFlags).Invoke(setupGames,new object[]{attempt});
+                    Check(attempt.NewValue==CheckState.Unchecked&&!wizard.SelectedGames.Any(),"first setup rejects a missing scanned process");
                     wizardType.GetMethod("AddManualGame",setupFlags).Invoke(wizard,new object[]{manual});
                     wizardType.GetMethod("ClearScannedGames",setupFlags).Invoke(wizard,null);
                     Check(setupGames.Items.Count==1&&wizard.SelectedProfiles.Single()==manual,
@@ -605,11 +722,13 @@ namespace GameBoost {
                         statusHeading.TextAlign==System.Drawing.ContentAlignment.TopLeft && launchHeading.TextAlign==System.Drawing.ContentAlignment.TopLeft &&
                         statusHeading.Top==statusHeading.Left && launchLayout.Top+launchHeading.Top==launchLayout.Left+launchHeading.Left,
                         "status and launch headings share a font size and equal top and left padding");
+                    Check(Math.Abs(main.ClientSize.Height-590*homeScale)<=2,
+                        "home opens at the reduced default height");
                     main.Size=main.MinimumSize;
                     var launchHint=launchLayout.Controls.OfType<Label>().FirstOrDefault(label=>label.Text.Contains("任选其一"));
                     Check(launchHint!=null&&launchHint.Text.Contains("Sunshine")&&launchHint.Text.Contains("预加速")&&
                         launchHint.PreferredWidth<=launchHint.Width,"the home warning covers duplicate Steam and Sunshine acceleration and fits the minimum width");
-                    Check(main.Height<=(int)Math.Round(640*homeScale)&&logView.Height>0&&accelerationCard.Bottom<=pageLayout.ClientSize.Height&&
+                    Check(main.Height<=(int)Math.Round(580*homeScale)&&logView.Height>0&&accelerationCard.Bottom<=pageLayout.ClientSize.Height&&
                         gameActions.All(button=>button.Bottom<=button.Parent.ClientSize.Height),
                         "home keeps the log and bottom actions within a shorter minimum window");
                     adOption.Checked=true;

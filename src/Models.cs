@@ -14,9 +14,20 @@ namespace GameBoost {
         public bool IsHot;
         public int CatalogOrder=Int32.MaxValue;
         public string Platforms="";
-        internal string DisplayPlatform;
+        internal bool ShowCatalogId;
+        internal string PlatformEdition="";
+        internal bool RemotePlatform;
+        internal string[] RegionCodes=new string[0];
+        internal int[] AlternateIds=new int[0];
+        internal bool MatchesId(int id) { return Id==id||AlternateIds.Contains(id); }
         internal string Subtitle() {
-            return String.Join("  ·  ",new[]{DisplayPlatform??Platforms,English}.Where(part=>!String.IsNullOrWhiteSpace(part)));
+            string platform=PlatformEdition.IndexOf(Platforms,StringComparison.OrdinalIgnoreCase)>=0?"":Platforms;
+            return String.Join("  ·  ",new[]{platform,PlatformEdition,ShowCatalogId?"雷神 ID "+Id:"",English}
+                .Where(part=>!String.IsNullOrWhiteSpace(part)).Distinct(StringComparer.OrdinalIgnoreCase));
+        }
+        internal bool MatchesSearch(string query) {
+            string searchable=String.Join(" ",Title,English,Alias,Platforms,PlatformEdition);
+            return Regex.Split(query,@"\s+").All(term=>searchable.IndexOf(term,StringComparison.OrdinalIgnoreCase)>=0);
         }
         public int Id; public string Title=""; public string Alias=""; public string English=""; public string SteamAppId=""; public string ProcessName="";
         public override string ToString() { return Title + (String.IsNullOrEmpty(English) ? "" : "  ·  "+English); }
@@ -126,6 +137,41 @@ namespace GameBoost {
         }
     }
     public static class Catalog {
+        internal static string ClientRegion() {
+            string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"leigod","startup-metrics");
+            try {
+                if(!Directory.Exists(folder))return "";
+                var file=new DirectoryInfo(folder).GetFiles("*.json").OrderByDescending(f=>f.LastWriteTimeUtc).FirstOrDefault();
+                if(file==null||file.Length>2*1024*1024)return "";
+                var data=Json.Obj(Json.New().DeserializeObject(File.ReadAllText(file.FullName)));
+                foreach(var item in Json.Array(Json.Get(data,"events"))) {
+                    var evt=Json.Obj(item);
+                    if(Json.Text(evt,"name")!="renderer.game_list_init.start")continue;
+                    return Json.Text(Json.Obj(Json.Get(evt,"detail")),"regionCode");
+                }
+            } catch(IOException) {} catch(UnauthorizedAccessException) {} catch(ArgumentException) {} catch(InvalidOperationException) {}
+            return "";
+        }
+        internal static List<GameRecord> RegionalGames(IEnumerable<GameRecord> games,string region) {
+            var result=new List<GameRecord>();
+            foreach(var group in games.GroupBy(g=>new {g.Title,g.English,g.SteamAppId,
+                Platform=g.SteamAppId!=""&&g.Platforms.Split('/').Any(p=>p.Trim()=="Steam")?"Steam":g.Platforms})) {
+                var local=group.Where(g=>g.RegionCodes.Contains(region)).ToList();
+                if(region!=""&&local.Count==1&&group.All(g=>g.RegionCodes.Length>0)) {
+                    var preferred=local[0];
+                    preferred.AlternateIds=group.Where(g=>g.Id!=preferred.Id).Select(g=>g.Id).ToArray();
+                    result.Add(preferred);
+                } else result.AddRange(group);
+            }
+            return result;
+        }
+        internal static int ResolveGameId(string clientPath,int savedId) {
+            try {
+                var game=Load(clientPath).FirstOrDefault(g=>g.MatchesId(savedId));
+                if(game!=null)return game.Id;
+            } catch(IOException) {} catch(InvalidDataException) {} catch(UnauthorizedAccessException) {}
+            return savedId;
+        }
         public static string SteamId(string url) {
             var m=Regex.Match(url??"",@"^steam://(?:rungameid|run)/(\d+)/?$",RegexOptions.IgnoreCase);
             return m.Success?m.Groups[1].Value:"";
@@ -156,24 +202,34 @@ namespace GameBoost {
                         foreach(var item in Json.Array(Json.Get(data,"game_list"))) {
                             var raw=Json.Obj(item); int id=Json.Number(raw,"id",0);
                             string gameType=Json.Text(raw,"game_type");
-                            if(id<=0 || (gameType!="0" && gameType!="1")) continue;
+                            bool remote=gameType=="5"&&Json.Text(raw,"is_show_v11")=="1";
+                            if(id<=0 || (gameType!="0" && gameType!="1"&&!remote)) continue;
                             var g=new GameRecord { Id=id,Title=Json.Text(raw,"title"),Alias=Json.Text(raw,"alias"),English=Json.Text(raw,"game_title_en"),ProcessName=Json.Text(raw,"game_process") };
                             var launch=Json.Obj(Json.Get(raw,"client_launch_config_v11"));
+                            var regions=Json.Array(Json.Get(raw,"area")).Select(area=>Json.Text(Json.Obj(area),"include_region_codes")
+                                .Split(new[]{','},StringSplitOptions.RemoveEmptyEntries)).ToList();
+                            if(regions.All(codes=>codes.Length>0))g.RegionCodes=regions.SelectMany(codes=>codes).Distinct().ToArray();
                             g.IsHot=Json.Number(raw,"hot",0)==1;
                             g.CatalogOrder=Json.Number(raw,"sort_index",Json.Number(raw,"sort_num",Int32.MaxValue));
                             var platformIds=Json.Text(raw,"platform_id_v11").Split(',').Select(value=>value.Trim());
                             g.Platforms=String.Join(" / ",platformIds.Where(platformNames.ContainsKey).Select(key=>platformNames[key]).Distinct(StringComparer.OrdinalIgnoreCase));
                             if(g.Platforms=="")g.Platforms=Json.Text(raw,"game_label");
-                            if(launch!=null) foreach(object path in launch.Values) { string steam=SteamId(Convert.ToString(path)); if(steam!="") { g.SteamAppId=steam; break; } }
+                            string edition=Json.Text(raw,"game_info").Trim();
+                            if(!String.Equals(edition,g.Title,StringComparison.OrdinalIgnoreCase)&&
+                                !String.Equals(edition,g.English,StringComparison.OrdinalIgnoreCase))g.PlatformEdition=edition;
+                            g.RemotePlatform=remote;
+                            g.SteamAppId=SteamId(Json.Text(launch,"Steam"));
+                            if(launch!=null&&g.SteamAppId=="") foreach(object path in launch.Values) { string steam=SteamId(Convert.ToString(path)); if(steam!="") { g.SteamAppId=steam; break; } }
                             if(!String.IsNullOrEmpty(g.Title)) games[id]=g;
                         }
                     } catch { /* Ignore incomplete or unrelated cache files. */ }
                 }
             }
             if(games.Count==0)throw new InvalidDataException("未读到雷神游戏目录，请先打开雷神并加载游戏列表后重试。");
-            foreach(var group in games.Values.GroupBy(g=>new {g.Title,g.Platforms}).Where(group=>group.Count()>1))
-                foreach(var game in group)game.DisplayPlatform=String.Join("  ·  ",new[]{game.Platforms,"雷神 ID "+game.Id}.Where(part=>!String.IsNullOrEmpty(part)));
-            return games.Values.OrderBy(g=>g.Title,StringComparer.CurrentCultureIgnoreCase).ToList();
+            var visible=RegionalGames(games.Values,ClientRegion());
+            foreach(var group in visible.GroupBy(g=>new {g.Title,Label=g.PlatformEdition==""?g.Platforms:g.PlatformEdition}).Where(group=>group.Count()>1))
+                foreach(var game in group)game.ShowCatalogId=true;
+            return visible.OrderBy(g=>g.Title,StringComparer.CurrentCultureIgnoreCase).ToList();
         }
     }
     public static class ClientDetection {
